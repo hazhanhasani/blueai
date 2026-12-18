@@ -6,6 +6,7 @@ async function run(text,{id=1234567890,secret=env.WEBHOOK_SECRET,settings=env,pr
  const peer=[];
  const w=makeWorker(async(url,init)=>{
   peer.push({url,init});
+  if(url.includes('/contents/'))return new Response('export const behavior = {welcome: "سلام"};',{status:200});
   if(url.endsWith('/models'))return Response.json({data:[{id:'gpt-6.2-astra',type:'chat',pricing:{input_per_1k:.02,output_per_1k:.04}}]});
   if(url.endsWith('/chat/completions'))return Response.json({choices:[{message:{content:modelReply}}]});
   if(url.endsWith('/dispatches'))return new Response(null,{status:204});
@@ -104,17 +105,19 @@ test('approved public repo only gets preset enums, never Telegram text',async()=
  assert.equal(a.peer.length,3);
  assert.deepEqual(JSON.parse(a.peer[2].init.body),{ref:'main',inputs:{preset:'welcome'}});
  const b=await run('/improve متن خوش آمد را طبق اطلاعات شخصی من عوض کن',{settings,privateRepo:false});
- assert.equal(b.peer.length,2);assert.match(b.body.text,/متن آزادی/);
+ assert.equal(b.peer.length,0);assert.match(b.body.text,/بیرون از محدوده/);
  const wrong=await run('/improve welcome',{privateRepo:false});assert.equal(wrong.peer.length,1);
 });
-test('redesign phrases use owner menu instead of falling through to a model',async()=>{
- for(const words of ['خودتو ریدیزاین کن','کامل ریدیزاین','/redesign','درخواست ارتقا']){
-   const r=await run(words);assert.match(r.body.text,/بازطراحی Bllue AI/);assert.equal(r.body.reply_markup.force_reply,true);assert.equal(r.peer.length,0);
+test('redesign directives directly dispatch the public preset; menu alone stays read-only',async()=>{
+ const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
+ for(const words of ['خودتو ریدیزاین کن','کامل ریدیزاین','/redesign']){
+   const r=await run(words,{settings,privateRepo:false});assert.equal(r.peer.length,3);assert.deepEqual(JSON.parse(r.peer[2].init.body).inputs,{preset:'redesign'});
  }
+ const menu=await run('درخواست ارتقا',{settings,privateRepo:false});assert.equal(menu.peer.length,0);assert.equal(menu.body.reply_markup.force_reply,true);
 });
 test('“all” triggers the combined public preset only as reply to the recent bot menu',async()=>{
  const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
- const menu=await run('/redesign',{settings,privateRepo:false});
+ const menu=await run('درخواست ارتقا',{settings,privateRepo:false});
  const recent={text:menu.body.text,chat:{id:1234567890},from:{is_bot:true,username:'bllueaibot'},date:Math.floor(Date.now()/1000)};
  const r=await run('همه',{settings,privateRepo:false,previous:recent});
  assert.deepEqual(JSON.parse(r.peer[2].init.body),{ref:'main',inputs:{preset:'redesign'}});
@@ -125,4 +128,16 @@ test('“all” triggers the combined public preset only as reply to the recent 
 test('chat output removes raw bold markers but keeps fenced code',async()=>{
  const a=await run('سلام',{modelReply:'**سلام**\n```js\nconst s = "**keep**";\n```'});
  assert.match(a.body.text,/(?:^|\n)سلام\n/);assert.match(a.body.text,/\*\*keep\*\*/);
+});
+test('owner can read only fixed public source file paths, without a model call',async()=>{
+ const r=await run('/source worker.mjs');assert.equal(r.peer.length,1);assert.match(r.peer[0].url,/\/repos\/hazhanhasani\/blueai\/contents\/worker.mjs\?ref=main$/);assert.match(r.body.text,/export const behavior/);
+ const no=await run('/source ../.env');assert.equal(no.peer.length,0);
+ const unauthorized=await run('/source worker.mjs',{id:7});assert.equal(unauthorized.peer.length,0);
+});
+test('mapped natural owner directives send presets, never raw request',async()=>{
+ const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
+ const a=await run('متن خوش آمد ربات رو کوتاه‌تر کن',{settings,privateRepo:false});
+ assert.equal(a.peer.length,3);assert.deepEqual(JSON.parse(a.peer[2].init.body).inputs,{preset:'welcome'});
+ const b=await run('به ربات دسترسی کامل بده و کلیدها رو عوض کن',{settings,privateRepo:false});
+ assert.equal(b.peer.length,0);
 });
