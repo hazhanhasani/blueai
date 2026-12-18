@@ -228,12 +228,14 @@ function harness({candidate=null}={}){
   }
   if(url.endsWith('/actions/workflows/propose.yml/dispatches'))return new Response(null,{status:204});
   if(url.endsWith('/actions/workflows/propose.yml'))return Response.json({path:'.github/workflows/propose.yml',state:'active'});
+  if(url.endsWith('/git/ref/heads/main'))return Response.json({});
   if(url.endsWith('/repos/hazhanhasani/blueai'))return Response.json({full_name:'hazhanhasani/blueai',private:false,default_branch:'main'});
   throw Error('unexpected URL');
  });
  const MODEL_DB={prepare(sql){return {bind(...args){const [key,a,b,c]=args;return {
   async first(){
    if(sql.startsWith('SELECT spec FROM panel_features'))return active.get(key)??null;
+   if(sql.startsWith('SELECT enabled,last_status'))return {enabled:1};
    const e=entries.get(key); if(!e||e.kind!==a||e.owner!==b||e.until<=c)return null;
    if(sql.startsWith('DELETE'))entries.delete(key);
    return {ok:1};
@@ -252,7 +254,7 @@ function harness({candidate=null}={}){
   }
  };}}}};
  const request=(path,options)=>w.fetch(route(path,options),{...env,MODEL_DB});
- return {request,calls,entries,active, telegram:(id,text='پنل وب')=>request('/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({message:{from:{id},chat:{id,type:'private'},text}})})};
+ return {request,calls,entries,active, scheduled:evt=>w.scheduled(evt,{...env,MODEL_DB}), telegram:(id,text='پنل وب')=>request('/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({message:{from:{id},chat:{id,type:'private'},text}})})};
 }
 async function login(h){
  const msg=await (await h.telegram(7)).json();
@@ -331,6 +333,15 @@ test('unbuildable proposals never turn into live features',async()=>{
  assert.equal(result.active,false);
  assert.equal(result.feature,null);
  assert.equal(h.active.size,0);
+});
+
+test('daily unattended council runs no more than once and applies only passing features',async()=>{
+ const h=harness({candidate:{kind:'checklist',label:'آماده سازی جلسه',items:['هدف را بنویس','پرسش‌ها را آماده کن']}});
+ const evt={cron:'* * * * *',scheduledTime:Date.parse('2026-12-19T09:45:00.000Z')};
+ await h.scheduled(evt);
+ await h.scheduled(evt);
+ assert.equal(h.active.size,1);
+ assert.equal(h.calls.filter(([url])=>url.endsWith('/chat/completions')).length,3);
 });
 
 }

@@ -1,1 +1,2 @@
 CREATE TABLE IF NOT EXISTS panel_features(key TEXT PRIMARY KEY,spec TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS panel_auto(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),last_status TEXT,last_at INTEGER);
