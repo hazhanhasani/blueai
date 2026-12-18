@@ -13,13 +13,15 @@ try{
  const ref=git(['branch','--show-current']);
  if(!/^agent\/improve-[A-Za-z0-9-]{1,64}$/.test(ref)||git(['status','--porcelain']))throw new Error('requires_clean_agent_branch');
  const task=safeTask(process.env.IMPROVEMENT_TASK);
+ const ownSource=readFileSync(root+'/src/bot-behavior.mjs','utf8');
+ if(ownSource.trim()!==compileBehavior(behavior).trim()||ownSource.length>3000)throw new Error('behavior_source_unverified');
  const fixture=process.argv[2]==='--fixture'?process.argv[3]:null;
  if(fixture&&process.env.GITHUB_ACTIONS==='true')throw new Error('fixture_not_allowed_in_ci');
  const result=fixture?{model:'test-fixture',text:readFileSync(fixture,'utf8')}:await answerFromCatalog({
    key:process.env.FREEMODEL_API_KEY,task:'coding',
    messages:[
     {role:'system',content:'Propose a change only to this bot’s user-facing behavior. Return JSON only: {"summary":"short description","changes":{}}. Allowed keys: welcome and help (Persian strings without URLs), language (fa/en/auto), style (concise/balanced/detailed), maxVisibleChars (integer 400–3900). Do not propose secrets, deployments, shell commands, network calls, or changes to authorization. Only change fields needed for the request. If it is out of scope, return an empty changes object.'},
-    {role:'user',content:JSON.stringify({request:task,current:behavior})},
+    {role:'user',content:JSON.stringify({request:task,sourceFile:'src/bot-behavior.mjs',currentSource:ownSource,editable:behavior})},
    ],
  });
  const proposal=validateProposal(parseModel(result.text),behavior);
