@@ -10,6 +10,7 @@ on:
           - help
           - style
           - redesign
+          - conversation
         required: true
 concurrency:
   group: blueai-public-improvement
@@ -39,6 +40,7 @@ jobs:
             help) export IMPROVEMENT_TASK="Improve only the Persian help message. Use plain Persian menu labels, without slash commands except Telegram start."; export PUBLIC_ALLOWED_FIELDS=help ;;
             style) export IMPROVEMENT_TASK="Improve only the response style. Choose a different style from the current one that suits everyday chat."; export PUBLIC_ALLOWED_FIELDS=style ;;
             redesign) export IMPROVEMENT_TASK="Redesign all three public-facing behavior fields: Persian welcome, Persian help, and response style. Return exactly three changed fields: welcome, help, style. Preserve the original functionality and use a style different from the current one. In help name the model list, admin status, worker status and redesign menu in Persian, without slash commands except Telegram start."; export PUBLIC_ALLOWED_FIELDS=welcome,help,style ;;
+            conversation) export IMPROVEMENT_TASK="Improve the core chat experience via style, language, or maximum visible reply length. Change one to three configuration fields; make only changes that are useful. No tools, permissions, or menu additions."; export PUBLIC_ALLOWED_FIELDS=style,language,maxVisibleChars; export PUBLIC_ALLOW_PARTIAL=true ;;
             *) echo "Invalid public preset" >&2; exit 1 ;;
           esac
           test -n "${FREEMODEL_API_KEY:-}" || { echo "Add the FREEMODEL_API_KEY Actions secret." >&2; exit 1; }

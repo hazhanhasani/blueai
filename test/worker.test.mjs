@@ -215,7 +215,7 @@ const origin='https://example.test';
 const route=(path,options)=>new Request(origin+path,options);
 const headers={'Origin':origin,'Content-Type':'application/json'};
 const env={OWNER_ID:'7',WEBHOOK_SECRET:'s'.repeat(40),STAGING_GITHUB_REPO:'hazhanhasani/blueai',STAGING_GITHUB_TOKEN:'test-gh',FREEMODEL_API_KEY:'test-ai'};
-function harness({candidate=null}={}){
+function harness({candidate=null,upgrade=null}={}){
  const entries=new Map(), activity=new Map(), active=new Map(), calls=[];
  const w=makeWorker(async (url,options)=>{
   calls.push([url,options]);
@@ -223,7 +223,7 @@ function harness({candidate=null}={}){
   if(url.endsWith('/chat/completions')){
    const {model,messages}=JSON.parse(options.body);
    const context=JSON.parse(messages[1].content);
-   const content=candidate&&context.role==='جمع‌بندی شورا'?JSON.stringify({summary:'پیشنهاد شورا',feature:candidate}):'پیشنهاد '+model;
+   const content=(candidate||upgrade)&&context.role==='جمع‌بندی شورا'?JSON.stringify({summary:'پیشنهاد شورا',feature:candidate,upgrade}):'پیشنهاد '+model;
    return Response.json({model,choices:[{message:{content}}]});
   }
   if(url.endsWith('/actions/workflows/propose.yml/dispatches'))return new Response(null,{status:204});
@@ -314,7 +314,7 @@ test('free-topic council can build, test and activate a real Telegram feature',a
  const {cookie}=await login(h);
  const send=(path,body)=>h.request('/panel/'+path,{method:'POST',headers:{...headers,Cookie:cookie},body:JSON.stringify(body)});
  const prompt='یه قابلیت برای بررسی تعداد کلمات فارسی می‌خوام';
- const result=await (await send('discuss',{topic:prompt,auto:true})).json();
+ const result=await (await send('discuss',{topic:prompt,mode:'feature',auto:true})).json();
  assert.equal(result.active,true);
  assert.ok(result.tests.length>2&&result.tests.every(x=>x.ok));
  assert.equal(h.active.size,1);
@@ -328,20 +328,32 @@ test('free-topic council can build, test and activate a real Telegram feature',a
 test('unbuildable proposals never turn into live features',async()=>{
  const h=harness({candidate:{kind:'run_js',label:'ابزار تازه',code:'throw Error()'}});
  const {cookie}=await login(h);
- const r=await h.request('/panel/discuss',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"یه پیشنهاد تازه","auto":true}'});
+ const r=await h.request('/panel/discuss',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"یه پیشنهاد تازه","mode":"feature","auto":true}'});
  const result=await r.json();
  assert.equal(result.active,false);
  assert.equal(result.feature,null);
  assert.equal(h.active.size,0);
 });
 
-test('daily unattended council runs no more than once and applies only passing features',async()=>{
- const h=harness({candidate:{kind:'checklist',label:'آماده سازی جلسه',items:['هدف را بنویس','پرسش‌ها را آماده کن']}});
+test('default core council compiles via GitHub without adding a menu entry or sharing the topic',async()=>{
+ const h=harness({upgrade:'conversation'});
+ const {cookie}=await login(h);
+ const topic='جمله‌های معمولی کوتاه‌تر و به زبان خود مخاطب باشند';
+ const res=await h.request('/panel/discuss',{method:'POST',headers:{...headers,Cookie:cookie},body:JSON.stringify({topic,auto:true})});
+ const j=await res.json();
+ assert.equal(j.upgrade,'conversation');
+ assert.equal(j.queued,true);
+ assert.equal(h.active.size,0);
+ const job=h.calls.find(([url])=>url.endsWith('/dispatches'));
+ assert.deepEqual(JSON.parse(job[1].body),{ref:'main',inputs:{preset:'conversation'}});
+ assert.doesNotMatch(job[1].body,/مخاطب/);
+});
+test('daily unattended council requests a tested version, without adding menu features',async()=>{
+ const h=harness({upgrade:'style'});
  const evt={cron:'* * * * *',scheduledTime:Date.parse('2026-12-19T09:45:00.000Z')};
- await h.scheduled(evt);
- await h.scheduled(evt);
- assert.equal(h.active.size,1);
- assert.equal(h.calls.filter(([url])=>url.endsWith('/chat/completions')).length,3);
+ await h.scheduled(evt);await h.scheduled(evt);
+ assert.equal(h.active.size,0);
+ assert.equal(h.calls.filter(([url])=>url.endsWith('/dispatches')).length,1);
 });
 
 }

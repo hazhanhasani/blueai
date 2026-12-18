@@ -79,7 +79,7 @@ test('worker public private-DM route never shows controls or uses admin key',asy
  };
  const prior=await send('سلام');
  assert.match(prior.text,/\/start/);assert.equal(jobs.length,0);
- const started=await send('/start');assert.match(started.text,/سؤالی داری/);assert.match(started.text,/بیرونی/);
+ const started=await send('/start');assert.match(started.text,/برای ابزارهای ربات/);assert.match(started.text,/بیرونی/);
  assert.deepEqual(started.reply_markup,{remove_keyboard:true});
  assert.doesNotMatch(JSON.stringify(started),/پذیرش و شروع|درخواست ارتقا|کد ربات/);
  const denied=await send('خودتو ریدیزاین کن');assert.match(denied.text,/مدیر/);assert.equal(jobs.length,0);
@@ -111,4 +111,10 @@ test('known quick responders are tried before name-based speed guesses',async()=
  await ensemble('key','سلام',{catalog:async()=>ids.map(id=>({id,type:'chat'})),complete:async(_key,model)=>{seen.push(model);return {ok:true,text:'پاسخ'};}});
  assert.ok(seen.indexOf('deepseek-v4.1-flash-1017')<seen.indexOf('qwen3.8-flash'));
  assert.ok(seen.indexOf('claude-sonnet-5-5')<seen.indexOf('qwen3.8-flash'));
+});
+
+test('normal model replies use core language, style and size configuration',async()=>{
+ let prompt;
+ const r=await ensemble('key','سلام',{config:{language:'auto',style:'detailed',maxVisibleChars:420},catalog:async()=>[{id:'a',type:'chat'}],complete:async(_key,_id,msgs)=>{prompt=msgs[0].content;return {ok:true,text:'الف'.repeat(300)};}});
+ assert.match(prompt,/Match the user/);assert.match(prompt,/useful detail/);assert.ok([...r].length<=420);
 });

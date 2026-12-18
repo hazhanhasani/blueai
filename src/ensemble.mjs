@@ -1,4 +1,5 @@
 import {getModelCatalog} from './models.mjs';
+import {behavior} from './bot-behavior.mjs';
 export const PUBLIC_CONSENT_LABEL='پذیرش و شروع';
 export const PUBLIC_NOTICE='متن پرسش برای پاسخ‌گویی به سرویس‌های هوش مصنوعی بیرونی ارسال می‌شه. اطلاعات حساس نفرست. برای پایان بنویس «توقف گفتگو».';
 export const PUBLIC_KEYS={remove_keyboard:true};
@@ -92,7 +93,11 @@ export async function ensemble(key,prompt,hooks={}){
   .sort((a,b)=>preferred(a)-preferred(b)).slice(0,MAX_MODELS);
  if(!ids.length)return 'فعلاً هیچ مدل متنی در دسترس نیست.';
  let answer=null, delivery=null, quota=false, limited=false;
- const msgs=[{role:'system',content:'Answer directly and concisely, in the user’s language, as a plain-text chatbot. Do not mention the model gateway or backend service. Do not add a model label; the app will show the model. Do not claim you performed actions.'},{role:'user',content:prompt}];
+ const config=hooks.config??behavior;
+ const tone={concise:'Be direct and brief.',balanced:'Be clear and give useful context.',detailed:'Use useful detail without padding.'}[config.style]??'Be direct and clear.';
+ const language={fa:'Use Persian by default.',en:'Use English by default.',auto:'Match the user’s language.'}[config.language]??'Match the user’s language.';
+ const cap=Number.isInteger(config.maxVisibleChars)?Math.min(3900,Math.max(400,config.maxVisibleChars)):2500;
+ const msgs=[{role:'system',content:language+' '+tone+' Honor explicit language requests. Use plain text. Do not mention the model gateway or backend service. Do not add a model label; the app will show the model. Do not claim you performed actions.'},{role:'user',content:prompt}];
  let next=0;
  async function runNext(){
   while(next<ids.length&&!quota&&!limited){
@@ -105,7 +110,8 @@ export async function ensemble(key,prompt,hooks={}){
    const text=clean(result.text);
    if(!text)continue;
    const actual=typeof result.actualModel==='string'&&modelId.test(result.actualModel)?result.actualModel:null;
-   answer=[...text].slice(0,2500).join('')+'\n\n'+(actual?'مدل پاسخ‌گو: '+actual:'مدل انتخاب‌شده: '+model);
+   const footer='\n\n'+(actual?'مدل پاسخ‌گو: '+actual:'مدل انتخاب‌شده: '+model);
+   answer=[...text].slice(0,cap-[...footer].length).join('')+footer;
    if(hooks.deliver)delivery=Promise.resolve().then(()=>hooks.deliver(answer)).catch(()=>{console.error('telegram_delivery_failed');});
   }
  }

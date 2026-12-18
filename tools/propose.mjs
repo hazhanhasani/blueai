@@ -34,7 +34,8 @@ try{
  if(scheduled&&proposal.changed.length>2)throw new Error('scheduled_proposal_too_large');
  if(allowed){
    const fields=allowed.split(',');
-   if(fields.some(k=>!(scheduled?['welcome','help','style','language','maxVisibleChars']:['welcome','help','style']).includes(k))||new Set(fields).size!==fields.length||proposal.changed.some(k=>!fields.includes(k)||Object.is(proposal.next[k],behavior[k]))||!scheduled&&proposal.changed.length!==fields.length)throw new Error('public_preset_out_of_scope');
+   const partial=process.env.PUBLIC_ALLOW_PARTIAL==='true';
+   if(fields.some(k=>!(scheduled||partial?['welcome','help','style','language','maxVisibleChars']:['welcome','help','style']).includes(k))||new Set(fields).size!==fields.length||proposal.changed.some(k=>!fields.includes(k)||Object.is(proposal.next[k],behavior[k]))||!scheduled&&!partial&&proposal.changed.length!==fields.length)throw new Error('public_preset_out_of_scope');
  }
  const path=root+'/src/bot-behavior.mjs';
  const original=readFileSync(path,'utf8');
