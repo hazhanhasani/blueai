@@ -63,10 +63,11 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     const repo=input.match(/^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i)?.[1];
     if(!repo||!env.STAGING_GITHUB_TOKEN)
       return {ok:false,message:'اتصال مخزن آزمایشی هنوز تنظیم نشده است.'};
-    const headers={Authorization:'Bearer '+env.STAGING_GITHUB_TOKEN,Accept:'application/vnd.github+json'};
+    const token=env.STAGING_GITHUB_TOKEN.trim().replace(/^Bearer\s+/i,'');
+    const headers={Authorization:'Bearer '+token,Accept:'application/vnd.github+json','User-Agent':'BlueAI-Worker','X-GitHub-Api-Version':'2022-11-28'};
     const base='https://api.github.com/repos/'+repo;
     const check=await http(base,{method:'GET',redirect:'manual',headers,signal:AbortSignal.timeout(5000)});
-    if(!check.ok)return {ok:false,message:'GitHub دسترسی به مخزن تنظیم‌شده را تأیید نکرد.'};
+    if(!check.ok)return {ok:false,message:check.status===401?'GitHub توکن مخزن را معتبر ندانست (401).':'GitHub دسترسی به مخزن را تأیید نکرد (HTTP '+check.status+').'};
     const details=await check.json().catch(()=>null);
     const approvedPublic=details?.private===false&&repo.toLowerCase()===PUBLIC_PROJECT;
     if((details?.private!==true&&!approvedPublic)||details.default_branch!=='main'||details.full_name?.toLowerCase()!==repo.toLowerCase())
@@ -182,5 +183,4 @@ export function makeWorker(http = (...args) => fetch(...args)) {
 }
 
 export default makeWorker();
-
 
