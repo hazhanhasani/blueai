@@ -238,6 +238,36 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     return reply(chat,answer);
   }
   return {
+    async scheduled(event, env) {
+      const epoch=Math.floor(event.scheduledTime/1000);
+      const token=env.STAGING_GITHUB_TOKEN?.trim().replace(/^Bearer\s+/i,'');
+      if(event.cron!=='* * * * *'||!Number.isSafeInteger(epoch)||epoch<=0||!token||!env.MODEL_DB)return;
+      const db=env.MODEL_DB;
+      const headers={Authorization:'Bearer '+token,Accept:'application/vnd.github+json','User-Agent':'BlueAI-Worker','X-GitHub-Api-Version':'2022-11-28'};
+      const base='https://api.github.com/repos/'+PUBLIC_PROJECT;
+      const httpOptions=()=>({headers,redirect:'manual',signal:AbortSignal.timeout(6500)});
+      const head=await http(base+'/git/ref/heads/main',{...httpOptions(),method:'GET'});
+      if(!head.ok)throw new Error('upgrade_head_http_'+head.status);
+      const data=await head.json();
+      const sha=data?.object?.sha;
+      if(data?.ref!=='refs/heads/main'||data?.object?.type!=='commit'||!(/^[0-9a-f]{40}$/.test(sha??'')))return;
+      // Reserve before dispatch. Never repeat an ambiguous POST on the same revision.
+      const claim=await db.prepare(`INSERT INTO blue_auto_review(id,sha,attempt_at,result) VALUES(1,?,?,0)
+        ON CONFLICT(id) DO UPDATE SET sha=excluded.sha,attempt_at=excluded.attempt_at,result=0
+        WHERE blue_auto_review.sha<>excluded.sha AND excluded.attempt_at-blue_auto_review.attempt_at>=3600`).bind(sha,epoch).run();
+      if(claim.meta?.changes!==1)return;
+      let status=0;
+      try{
+        const dispatched=await http(base+'/actions/workflows/proactive.yml/dispatches',{
+          ...httpOptions(),method:'POST',headers:{...headers,'Content-Type':'application/json'},
+          body:JSON.stringify({ref:'main',inputs:{review:'true'}}),
+        });
+        status=dispatched.status;
+      }finally{
+        await db.prepare('UPDATE blue_auto_review SET result=? WHERE id=1 AND sha=? AND attempt_at=?').bind(status,sha,epoch).run();
+      }
+      if(status<200||status>=300)throw new Error('upgrade_dispatch_http_'+status);
+    },
     async fetch(request, env) {
       if (new URL(request.url).pathname !== '/telegram') return new Response('Not found',{status:404});
       if (request.method !== 'POST') return new Response('Method not allowed',{status:405,headers:{Allow:'POST'}});
