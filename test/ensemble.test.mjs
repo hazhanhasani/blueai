@@ -60,16 +60,55 @@ test('queue consumer removes duplicate updates and keeps public and admin keys s
 });
 import {makeWorker} from '../worker.mjs';
 test('worker public private-DM route never shows controls or uses admin key',async()=>{
- const jobs=[],calls=[],env={OWNER_ID:'7',WEBHOOK_SECRET:'k'.repeat(43),FREEMODEL_API_KEY:'owner',PUBLIC_FREEMODEL_API_KEY:'public',MODEL_DB:sql(calls),MODEL_QUEUE:{send:async x=>jobs.push(x)}};
+ const jobs=[],calls=[];
+ let activated=false;
+ const base=sql(calls);
+ const state={prepare(q){return {bind(...args){const orig=base.prepare(q).bind(...args);return {
+  first:async()=>activated?orig.first():null,run:async()=>{
+   if(q.startsWith('INSERT INTO model_public'))activated=true;
+   if(q.startsWith('DELETE FROM model_public'))activated=false;
+   if(q.startsWith('UPDATE model_public'))return {meta:{changes:activated?1:0}};
+   return orig.run();
+  }
+ };}};}};
+ const env={OWNER_ID:'7',WEBHOOK_SECRET:'k'.repeat(43),FREEMODEL_API_KEY:'owner',PUBLIC_FREEMODEL_API_KEY:'public',MODEL_DB:state,MODEL_QUEUE:{send:async x=>jobs.push(x)}};
  const worker=makeWorker(async()=>{throw Error('public request must be queued, not sent to model');});
  const send=async(text,{id=8,chatType='private',idNum=123}={})=>{
   const req=new Request('https://example.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({update_id:idNum,message:{from:{id},chat:{id,type:chatType},text}})});
   const r=await worker.fetch(req,env);return r.headers.get('content-type')?.includes('application/json')?r.json():r.text();
  };
- const started=await send('/start');assert.match(started.text,/گفت‌وگوی عمومی/);assert.doesNotMatch(JSON.stringify(started),/درخواست ارتقا|کد ربات/);
+ const prior=await send('سلام');
+ assert.match(prior.text,/\/start/);assert.equal(jobs.length,0);
+ const started=await send('/start');assert.match(started.text,/سؤالی داری/);assert.match(started.text,/بیرونی/);
+ assert.deepEqual(started.reply_markup,{remove_keyboard:true});
+ assert.doesNotMatch(JSON.stringify(started),/پذیرش و شروع|درخواست ارتقا|کد ربات/);
  const denied=await send('خودتو ریدیزاین کن');assert.match(denied.text,/مدیر/);assert.equal(jobs.length,0);
  assert.equal(await send('گروه',{chatType:'group'}),'OK');
  const u=await send('چه خبر؟');assert.equal(u,'OK');
  const owner=await send('سلام',{id:7,idNum:124});assert.equal(owner,'OK');
  assert.deepEqual(jobs.map(x=>x.actor),['public','admin']);
+ await send('توقف گفتگو');assert.match((await send('سلام')).text,/\/start/);assert.equal(jobs.length,2);
+});
+
+test('the next model can start before a slow initial model completes',async()=>{
+ let release;
+ const held=new Promise(r=>{release=r;});
+ let laterStarted;
+ const late=new Promise(r=>{laterStarted=r;});
+ const p=ensemble('key','سلام',{catalog:async()=>rows,complete:async(_key,model)=>{
+  if(model==='a')await held;
+  if(model==='e')laterStarted();
+  return {ok:true,text:'test'};
+ }});
+ try{
+  assert.equal(await Promise.race([late.then(()=>true),new Promise(r=>setTimeout(()=>r(false),200))]),true);
+ }finally{release();await p;}
+});
+
+test('known quick responders are tried before name-based speed guesses',async()=>{
+ const ids=['deepseek-v4-flash','qwen3.8-flash','other-flash','glm-5.3-flash','claude-sonnet-5-5','deepseek-v4.1-flash-1017'];
+ const seen=[];
+ await ensemble('key','سلام',{catalog:async()=>ids.map(id=>({id,type:'chat'})),complete:async(_key,model)=>{seen.push(model);return {ok:true,text:'پاسخ'};}});
+ assert.ok(seen.indexOf('deepseek-v4.1-flash-1017')<seen.indexOf('qwen3.8-flash'));
+ assert.ok(seen.indexOf('claude-sonnet-5-5')<seen.indexOf('qwen3.8-flash'));
 });

@@ -1,15 +1,36 @@
 import {getModelCatalog} from './models.mjs';
 export const PUBLIC_CONSENT_LABEL='پذیرش و شروع';
-export const PUBLIC_NOTICE='Bllue AI | گفت‌وگوی عمومی\n\nمتن پرسش‌ها برای پاسخ‌گویی به چند سرویس بیرونی ارسال می‌شود. اطلاعات حساس نفرست. پیام‌ها موقتاً برای پردازش در صف می‌مانند؛ ربات شناسهٔ تلگرام و زمان پذیرش و آخرین درخواست را نگه می‌دارد.\n\nبرای ادامه «پذیرش و شروع» و برای توقف «لغو پذیرش» را بزن.';
-export const PUBLIC_KEYS={keyboard:[[{text:PUBLIC_CONSENT_LABEL},{text:'لغو پذیرش'}]],resize_keyboard:true};
+export const PUBLIC_NOTICE='متن پرسش برای پاسخ‌گویی به سرویس‌های هوش مصنوعی بیرونی ارسال می‌شه. اطلاعات حساس نفرست. برای پایان بنویس «توقف گفتگو».';
+export const PUBLIC_KEYS={remove_keyboard:true};
 const BASE='https://freemodel.in/v1';
 const TLC=60*60*24*30;
 const MAX_AGE_MS=300000;
 const MAX_PUBLIC_DAILY=10;
-const WAVE=4;
+const PARALLEL=4;
+const PUBLIC_COOLDOWN=8;
+const CATALOG_TTL=90000;
+const catalogMemory=new Map();
 const MAX_MODELS=32;
 const modelId=/^[A-Za-z0-9._-]{1,100}$/;
-const preferred=id=>/(?:flash|haiku|instant|mini|lite)(?:[._-]|$)/i.test(id)?0:1;
+// Seed order from observed successful short-response latency, only for listed models.
+const quickSeeds=['deepseek-v4.1-flash-1017','claude-sonnet-5-5','gpt-5.6-terra','claude-opus-5-5'];
+const preferred=id=>{
+ const rank=quickSeeds.indexOf(id);
+ return rank>=0?rank:quickSeeds.length+(/(?:flash|haiku|instant|mini|lite)(?:[._-]|$)/i.test(id)?0:1);
+};
+async function cachedCatalog(key){
+ const hit=catalogMemory.get(key);
+ if(hit&&hit.expires>Date.now())return hit.rows;
+ // Cache completed data, not requests: each Worker invocation owns its network I/O.
+ const rows=await getModelCatalog({key});
+ for(const [cached,entry] of catalogMemory)if(entry.expires<=Date.now())catalogMemory.delete(cached);
+ if(rows.length){
+  catalogMemory.delete(key);
+  if(catalogMemory.size>=2)catalogMemory.delete(catalogMemory.keys().next().value);
+  catalogMemory.set(key,{rows,expires:Date.now()+CATALOG_TTL});
+ }
+ return rows;
+}
 const clean=text=>text.replace(/free[\s._-]*model(?:\.in)?|فری[\s‌-]*مدل|فریم[\s‌-]*مدل/giu,'سرویس مدل‌ها').trim();
 const utc=()=>Math.floor(Date.now()/1000);
 const valid=n=>Number.isSafeInteger(n)&&n>0;
@@ -41,9 +62,8 @@ export async function enqueue(env,{actor,id,updateId,text}){
  const now=utc(), db=env.MODEL_DB;
  if(actor==='public'){
   if(isReservedAction(text))return {queued:false,reason:'admin_only'};
-  if(!await userConsented(db,id))return {queued:false,reason:'consent'};
-  const per=await db.prepare('UPDATE model_public SET last_request=? WHERE uid=? AND consent_at>? AND last_request<=?').bind(now,id,now-TLC,now-60).run();
-  if(per.meta?.changes!==1)return {queued:false,reason:'rate'};
+  const per=await db.prepare('UPDATE model_public SET last_request=? WHERE uid=? AND consent_at>? AND last_request<=?').bind(now,id,now-TLC,now-PUBLIC_COOLDOWN).run();
+  if(per.meta?.changes!==1)return {queued:false,reason:await userConsented(db,id)?'rate':'consent'};
   const day=Math.floor(now/86400);
   const global=await db.prepare('INSERT INTO model_days(day,accepted) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET accepted=accepted+1 WHERE accepted<?').bind(day,MAX_PUBLIC_DAILY).run();
   if(global.meta?.changes!==1)return {queued:false,reason:'daily'};
@@ -65,7 +85,7 @@ async function completion(key,model,messages){
  }catch{return {ok:false,status:0};}
 }
 export async function ensemble(key,prompt,hooks={}){
- const catalog=hooks.catalog??(k=>getModelCatalog({key:k}));
+ const catalog=hooks.catalog??cachedCatalog;
  const complete=hooks.complete??completion;
  const rows=await catalog(key);
  const ids=[...new Set(rows.filter(x=>x?.type==='chat'&&modelId.test(x.id??'')).map(x=>x.id))]
@@ -73,21 +93,23 @@ export async function ensemble(key,prompt,hooks={}){
  if(!ids.length)return 'فعلاً هیچ مدل متنی در دسترس نیست.';
  let answer=null, delivery=null, quota=false, limited=false;
  const msgs=[{role:'system',content:'Answer directly and concisely, in the user’s language, as a plain-text chatbot. Do not mention the model gateway or backend service. Do not add a model label; the app will show the model. Do not claim you performed actions.'},{role:'user',content:prompt}];
- for(let i=0;i<ids.length;i+=WAVE){
-  await Promise.all(ids.slice(i,i+WAVE).map(async model=>{
+ let next=0;
+ async function runNext(){
+  while(next<ids.length&&!quota&&!limited){
+   const model=ids[next++];
    let result;
-   try{result=await complete(key,model,msgs);}catch{return;}
+   try{result=await complete(key,model,msgs);}catch{continue;}
    quota ||= result?.status===402;
    limited ||= [401,403,429].includes(result?.status);
-   if(answer!==null||!result?.ok||typeof result.text!=='string')return;
+   if(answer!==null||!result?.ok||typeof result.text!=='string')continue;
    const text=clean(result.text);
-   if(!text)return;
+   if(!text)continue;
    const actual=typeof result.actualModel==='string'&&modelId.test(result.actualModel)?result.actualModel:null;
    answer=[...text].slice(0,2500).join('')+'\n\n'+(actual?'مدل پاسخ‌گو: '+actual:'مدل انتخاب‌شده: '+model);
    if(hooks.deliver)delivery=Promise.resolve().then(()=>hooks.deliver(answer)).catch(()=>{console.error('telegram_delivery_failed');});
-  }));
-  if(quota||limited)break;
+  }
  }
+ await Promise.all(Array.from({length:Math.min(PARALLEL,ids.length)},runNext));
  if(delivery)await delivery;
  return answer??(quota?'سقف مصرف ربات پر شده. کمی بعد دوباره امتحان کن.':limited?'ربات فعلاً نمی‌تونه پاسخ بده. کمی بعد دوباره امتحان کن.':'فعلاً جوابی نگرفتم. کمی بعد دوباره امتحان کن.');
 }

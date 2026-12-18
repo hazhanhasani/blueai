@@ -96,26 +96,26 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     return txt.length>2400?txt.slice(0,2400)+'\n[بقیه در لینک فایل]':txt;
   }
   function queueResponse(chat,reason){
-    if(reason==='consent')return reply(chat,PUBLIC_NOTICE,PUBLIC_KEYS);
-    if(reason==='rate')return reply(chat,'این چت عمومی فعلاً در هر دقیقه یک درخواست می‌پذیره.');
+    if(reason==='consent')return reply(chat,'برای شروع /start رو بزن.\n\n'+PUBLIC_NOTICE,PUBLIC_KEYS);
+    if(reason==='rate')return reply(chat,'لطفاً چند ثانیه صبر کن، بعد پیام بعدی رو بفرست.');
     if(reason==='daily')return reply(chat,'سهمیهٔ امروز چت عمومی پر شده. فردا دوباره امتحان کن.');
     if(reason==='admin_only')return reply(chat,'این گزینه برای مدیر ربات است. اینجا می‌تونی سؤال معمولی بپرسی.');
     if(reason==='invalid')return reply(chat,'لطفاً یک پیام متنی حداکثر ۲۲۰۰ نویسه‌ای بفرست.');
-    return reply(chat,'صف پاسخ فعلاً آماده نیست. کمی بعد امتحان کن.');
+    return reply(chat,'الان نمی‌تونم جواب بدم. کمی بعد امتحان کن.');
   }
   async function publicChat(env,message,updateId){
     const chat=message.chat.id;
     if(!isReady(env,'public'))return ok();
     const text=typeof message.text==='string'?message.text.trim():'';
-    if(/^\/start(?:@\w+)?(?:\s|$)/i.test(text)||text==='راهنما')return reply(chat,PUBLIC_NOTICE,PUBLIC_KEYS);
     try {
-      if(text===PUBLIC_CONSENT_LABEL){
+      if(/^\/start(?:@\w+)?(?:\s|$)/i.test(text)||text===PUBLIC_CONSENT_LABEL){
         const result=await acceptPublic(env,chat);
-        return reply(chat,result.ok?'سلام! هر سؤالی داری همین‌جا بپرس.':'فعلاً چت عمومی آماده نیست.',PUBLIC_KEYS);
+        return reply(chat,result.ok?'سلام! هر سؤالی داری همین‌جا بپرس.\n\n'+PUBLIC_NOTICE:'فعلاً چت عمومی آماده نیست.',PUBLIC_KEYS);
       }
-      if(text==='لغو پذیرش'){
+      if(text==='راهنما')return reply(chat,'سؤالت رو همین‌جا بنویس.\n\n'+PUBLIC_NOTICE,PUBLIC_KEYS);
+      if(text==='توقف گفتگو'||text==='توقف گفت‌وگو'||text==='لغو پذیرش'){
         await revokePublic(env,chat);
-        return reply(chat,'پذیرش لغو شد. تا دوباره تأیید نکنی، پرسش‌هات برای پاسخ‌گویی ارسال نمی‌شن.',PUBLIC_KEYS);
+        return reply(chat,'گفتگو متوقف شد. هر وقت خواستی دوباره شروع کنی، /start رو بزن.',PUBLIC_KEYS);
       }
       if(isReservedAction(text))return queueResponse(chat,'admin_only');
       const q=await enqueue(env,{actor:'public',id:chat,updateId,text});
