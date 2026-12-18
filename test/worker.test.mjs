@@ -215,12 +215,17 @@ const origin='https://example.test';
 const route=(path,options)=>new Request(origin+path,options);
 const headers={'Origin':origin,'Content-Type':'application/json'};
 const env={OWNER_ID:'7',WEBHOOK_SECRET:'s'.repeat(40),STAGING_GITHUB_REPO:'hazhanhasani/blueai',STAGING_GITHUB_TOKEN:'test-gh',FREEMODEL_API_KEY:'test-ai'};
-function harness(){
- const entries=new Map(), activity=new Map(), calls=[];
+function harness({candidate=null}={}){
+ const entries=new Map(), activity=new Map(), active=new Map(), calls=[];
  const w=makeWorker(async (url,options)=>{
   calls.push([url,options]);
   if(url.endsWith('/models'))return Response.json({data:['claude-sonnet-5-5','deepseek-v4.1-flash-1017','gpt-5.6-terra'].map(id=>({id,type:'chat',pricing:{input_per_1k:.01,output_per_1k:.01}}))});
-  if(url.endsWith('/chat/completions')){const {model}=JSON.parse(options.body);return Response.json({model,choices:[{message:{content:'پیشنهاد '+model}}]});}
+  if(url.endsWith('/chat/completions')){
+   const {model,messages}=JSON.parse(options.body);
+   const context=JSON.parse(messages[1].content);
+   const content=candidate&&context.role==='جمع‌بندی شورا'?JSON.stringify({summary:'پیشنهاد شورا',feature:candidate}):'پیشنهاد '+model;
+   return Response.json({model,choices:[{message:{content}}]});
+  }
   if(url.endsWith('/actions/workflows/propose.yml/dispatches'))return new Response(null,{status:204});
   if(url.endsWith('/actions/workflows/propose.yml'))return Response.json({path:'.github/workflows/propose.yml',state:'active'});
   if(url.endsWith('/repos/hazhanhasani/blueai'))return Response.json({full_name:'hazhanhasani/blueai',private:false,default_branch:'main'});
@@ -228,11 +233,15 @@ function harness(){
  });
  const MODEL_DB={prepare(sql){return {bind(...args){const [key,a,b,c]=args;return {
   async first(){
+   if(sql.startsWith('SELECT spec FROM panel_features'))return active.get(key)??null;
    const e=entries.get(key); if(!e||e.kind!==a||e.owner!==b||e.until<=c)return null;
    if(sql.startsWith('DELETE'))entries.delete(key);
    return {ok:1};
   },
+  async all(){return {results:[...active].map(([key,value])=>({key,...value}))};},
   async run(){
+   if(sql.startsWith('INSERT INTO panel_features'))active.set(key,{spec:a});
+   if(sql.startsWith('UPDATE panel_features SET enabled=0'))active.delete(key);
    if(sql.startsWith('INSERT INTO panel_auth'))entries.set(key,{kind:a,owner:b,until:c});
    if(sql.startsWith('DELETE FROM panel_auth WHERE token='))entries.delete(key);
    if(sql.startsWith('INSERT INTO panel_limits')){
@@ -243,7 +252,7 @@ function harness(){
   }
  };}}}};
  const request=(path,options)=>w.fetch(route(path,options),{...env,MODEL_DB});
- return {request,calls,entries, telegram:id=>request('/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({message:{from:{id},chat:{id,type:'private'},text:'پنل وب'}})})};
+ return {request,calls,entries,active, telegram:(id,text='پنل وب')=>request('/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({message:{from:{id},chat:{id,type:'private'},text}})})};
 }
 async function login(h){
  const msg=await (await h.telegram(7)).json();
@@ -298,4 +307,43 @@ test('logging out revokes the server-side session rather than only clearing the 
  const blocked=await h.request('/panel/apply',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"welcome"}'});
  assert.equal(blocked.status,401);
 });
+test('free-topic council can build, test and activate a real Telegram feature',async()=>{
+ const h=harness({candidate:{kind:'word_count',label:'شمارش کلمات'}});
+ const {cookie}=await login(h);
+ const send=(path,body)=>h.request('/panel/'+path,{method:'POST',headers:{...headers,Cookie:cookie},body:JSON.stringify(body)});
+ const prompt='یه قابلیت برای بررسی تعداد کلمات فارسی می‌خوام';
+ const result=await (await send('discuss',{topic:prompt,auto:true})).json();
+ assert.equal(result.active,true);
+ assert.ok(result.tests.length>2&&result.tests.every(x=>x.ok));
+ assert.equal(h.active.size,1);
+ assert.ok(h.calls.every(([url])=>!url.includes('github.com')));
+ assert.match((await (await h.telegram(7,'شمارش کلمات: سلام دنیا')).json()).text,/تعداد کلمات: 2/);
+ const list=await (await send('features',{})).json();
+ assert.equal(list.features[0].label,'شمارش کلمات');
+ await send('disable',{key:list.features[0].key});
+ assert.equal(h.active.size,0);
+});
+test('unbuildable proposals never turn into live features',async()=>{
+ const h=harness({candidate:{kind:'run_js',label:'ابزار تازه',code:'throw Error()'}});
+ const {cookie}=await login(h);
+ const r=await h.request('/panel/discuss',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"یه پیشنهاد تازه","auto":true}'});
+ const result=await r.json();
+ assert.equal(result.active,false);
+ assert.equal(result.feature,null);
+ assert.equal(h.active.size,0);
+});
+
 }
+
+test('new feature definitions are data only and produce usable test output',async()=>{
+ const {validateFeature,previewFeature,featureChecks}=await import('../worker.mjs');
+ const counter={kind:'word_count',label:'تعداد کلمات'};
+ assert.deepEqual(validateFeature(counter),counter);
+ assert.match(previewFeature(counter,'سلام دنیا'),/2/);
+ assert.equal(validateFeature({...counter,code:'fetch("/")'}),null);
+ assert.equal(validateFeature({kind:'reply',label:'وضعیت ربات',response:'no'}),null);
+ assert.equal(validateFeature({kind:'reply',label:'خبرها',response:'https://example.test/path'}),null);
+ const list={kind:'checklist',label:'کارهای امروز',items:['مرور تقویم','خواندن پیام‌ها']};
+ assert.match(previewFeature(list,''),/مرور تقویم/);
+ assert.ok(featureChecks(list).every(x=>x.ok));
+});
