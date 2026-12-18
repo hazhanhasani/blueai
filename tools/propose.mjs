@@ -10,6 +10,7 @@ try{
  const ref=git(['branch','--show-current']);
  if(!/^agent\/improve-[A-Za-z0-9-]{1,64}$/.test(ref)||git(['status','--porcelain']))throw new Error('requires_clean_agent_branch');
  const task=safeTask(process.env.IMPROVEMENT_TASK);
+ const scheduled=process.env.AUTO_REVIEW==='true';
  const ownSource=readFileSync(root+'/src/bot-behavior.mjs','utf8');
  if(ownSource.trim()!==compileBehavior(behavior).trim()||ownSource.length>3000)throw new Error('behavior_source_unverified');
  const fixture=process.argv[2]==='--fixture'?process.argv[3]:null;
@@ -24,11 +25,16 @@ try{
  let result=await answer();
  let parsed;
  try {parsed=parseModel(result.text);} catch (e) {if(fixture||e.message!=='model_invalid_json')throw e;result=await answer(true);parsed=parseModel(result.text);}
+ if(scheduled&&parsed&&Object.keys(parsed).length===2&&typeof parsed.summary==='string'&&parsed.changes&&typeof parsed.changes==='object'&&!Array.isArray(parsed.changes)&&Object.keys(parsed.changes).length===0){
+   console.log('Scheduled review: no worthwhile change.');
+   process.exit(0);
+ }
  const proposal=validateProposal(parsed,behavior);
  const allowed=process.env.PUBLIC_ALLOWED_FIELDS;
+ if(scheduled&&proposal.changed.length>2)throw new Error('scheduled_proposal_too_large');
  if(allowed){
    const fields=allowed.split(',');
-   if(fields.some(k=>!['welcome','help','style'].includes(k))||new Set(fields).size!==fields.length||proposal.changed.length!==fields.length||fields.some(k=>!proposal.changed.includes(k)||Object.is(proposal.next[k],behavior[k])))throw new Error('public_preset_out_of_scope');
+   if(fields.some(k=>!(scheduled?['welcome','help','style','language','maxVisibleChars']:['welcome','help','style']).includes(k))||new Set(fields).size!==fields.length||proposal.changed.some(k=>!fields.includes(k)||Object.is(proposal.next[k],behavior[k]))||!scheduled&&proposal.changed.length!==fields.length)throw new Error('public_preset_out_of_scope');
  }
  const path=root+'/src/bot-behavior.mjs';
  const original=readFileSync(path,'utf8');
