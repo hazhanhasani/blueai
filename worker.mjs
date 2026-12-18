@@ -1,3 +1,4 @@
+import {acceptPublic,revokePublic,enqueue,consume,isReady,isReservedAction,PUBLIC_NOTICE,PUBLIC_CONSENT_LABEL,PUBLIC_KEYS} from './src/ensemble.mjs';
 import {behavior} from './src/bot-behavior.mjs';
 import {safeTask} from './src/policy.mjs';
 import {answerFromCatalog,getModelCatalog,selectModels} from './src/models.mjs';
@@ -94,7 +95,34 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     if(/(?:github_pat_|gh[pousr]_|fm_)[A-Za-z0-9_-]{15,}|\b\d{6,}:[A-Za-z0-9_-]{20,}/i.test(txt))throw new Error('possible_secret');
     return txt.length>2400?txt.slice(0,2400)+'\n[بقیه در لینک فایل]':txt;
   }
-  async function respond(env, message) {
+  function queueResponse(chat,reason){
+    if(reason==='consent')return reply(chat,PUBLIC_NOTICE,PUBLIC_KEYS);
+    if(reason==='rate')return reply(chat,'این چت عمومی فعلاً در هر دقیقه یک درخواست می‌پذیره.');
+    if(reason==='daily')return reply(chat,'سهمیهٔ امروز چت عمومی پر شده. فردا دوباره امتحان کن.');
+    if(reason==='admin_only')return reply(chat,'این گزینه برای مدیر ربات است. اینجا می‌تونی سؤال معمولی بپرسی.');
+    if(reason==='invalid')return reply(chat,'لطفاً یک پیام متنی حداکثر ۲۲۰۰ نویسه‌ای بفرست.');
+    return reply(chat,'صف پاسخ فعلاً آماده نیست. کمی بعد امتحان کن.');
+  }
+  async function publicChat(env,message,updateId){
+    const chat=message.chat.id;
+    if(!isReady(env,'public'))return ok();
+    const text=typeof message.text==='string'?message.text.trim():'';
+    if(/^\/start(?:@\w+)?(?:\s|$)/i.test(text)||text==='راهنما')return reply(chat,PUBLIC_NOTICE,PUBLIC_KEYS);
+    try {
+      if(text===PUBLIC_CONSENT_LABEL){
+        const result=await acceptPublic(env,chat);
+        return reply(chat,result.ok?'پذیرش ثبت شد. یک پرسش متنی بفرست تا مدل‌ها با هم بررسی‌اش کنن.':'فعلاً چت عمومی آماده نیست.',PUBLIC_KEYS);
+      }
+      if(text==='لغو پذیرش'){
+        await revokePublic(env,chat);
+        return reply(chat,'پذیرش لغو شد. پرسش‌های بعدی به FreeModel فرستاده نمی‌شن.',PUBLIC_KEYS);
+      }
+      if(isReservedAction(text))return queueResponse(chat,'admin_only');
+      const q=await enqueue(env,{actor:'public',id:chat,updateId,text});
+      return q.queued?reply(chat,'پرسش ثبت شد. مدل‌ها در چند گروه بررسی‌اش می‌کنن و یک پاسخ می‌فرستم.'):queueResponse(chat,q.reason);
+    }catch{return queueResponse(chat,'unavailable');}
+  }
+  async function respond(env, message, updateId) {
     const chat = message.chat.id;
     const prompt = typeof message.text === 'string' ? message.text.trim() : '';
     const fa=prompt.normalize('NFKC').replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\u064b-\u065fـ]/g,'').replace(/[\u200c\u200d]/g,' ').replace(/\s+/g,' ').toLowerCase();
@@ -189,6 +217,12 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       }catch{return reply(chat,'ارتباط با مخزن آزمایشی برقرار نشد. هیچ تغییری منتشر نشده است.');}
     }
     if (!prompt || prompt.length > 4000) return reply(chat,'لطفاً یک پیام متنی حداکثر ۴۰۰۰ نویسه‌ای بفرست.');
+    if(isReady(env,'admin')){
+      try {
+        const q=await enqueue(env,{actor:'admin',id:chat,updateId,text:prompt});
+        return q.queued?reply(chat,'پرسش ثبت شد. مدل‌های متنی در چند گروه موازی جواب می‌دن و نتیجه رو جمع‌بندی می‌کنم.'):queueResponse(chat,q.reason);
+      }catch{return queueResponse(chat,'unavailable');}
+    }
     if (!env.FREEMODEL_API_KEY) return reply(chat,'کلید FreeModel هنوز روی Worker تنظیم نشده است.');
     let answer;
     try {
@@ -222,9 +256,11 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       const msg=update?.message;
       if (msg?.chat?.type!=='private' || msg?.from?.is_bot ||
           !Number.isSafeInteger(msg?.from?.id) || msg.from.id<=0 ||
-          String(msg.from.id)!==env.OWNER_ID || msg.chat.id!==msg.from.id) return ok();
-      return respond(env,msg);
+          msg.chat.id!==msg.from.id) return ok();
+      if(String(msg.from.id)!==env.OWNER_ID)return publicChat(env,msg,update?.update_id);
+      return respond(env,msg,update?.update_id);
     },
+    async queue(batch,env){await consume(batch,env);},
   };
 }
 
