@@ -155,3 +155,57 @@ test('exact quoted “شروع کن” and “شروع به آپدیت خودت 
   assert.deepEqual(JSON.parse(r.peer[2].init.body).inputs,{preset:'redesign'});
  }
 });
+
+
+const base='https://api.github.com/repos/hazhanhasani/blueai';
+const time=1800000000000;
+const event={cron:'* * * * *',scheduledTime:time};
+function fixture(){
+  let claim;
+  let status=204;
+  let head='a'.repeat(40);
+  const calls=[];
+  const db={prepare(sql){return {bind(...values){return {async run(){
+    if(sql.startsWith('INSERT')){
+      const [sha,stamp]=values;
+      if(claim&&(claim.sha===sha||stamp-claim.stamp<3600))return {meta:{changes:0}};
+      claim={sha,stamp};return {meta:{changes:1}};
+    }
+    assert.match(sql,/UPDATE blue_auto_review/);
+    claim.result=values[0];return {meta:{changes:1}};
+  }}}}}};
+  const worker=makeWorker(async(url,init)=>{
+    calls.push([url,init]);
+    assert.equal(init.redirect,'manual');
+    if(url===base+'/git/ref/heads/main')return Response.json({ref:'refs/heads/main',object:{type:'commit',sha:head}});
+    assert.equal(url,base+'/actions/workflows/proactive.yml/dispatches');
+    assert.deepEqual(JSON.parse(init.body),{ref:'main',inputs:{review:'true'}});
+    return new Response(null,{status});
+  });
+  return {worker,calls,env:{MODEL_DB:db,STAGING_GITHUB_TOKEN:'fake-test-credential'},get claim(){return claim;},set head(v){head=v;},set status(v){status=v;}};
+}
+test('does not act on a different cron or missing GitHub credential',async()=>{
+  const f=fixture();
+  await f.worker.scheduled({ ...event,cron:'0 * * * *' },f.env);
+  await f.worker.scheduled(event,{MODEL_DB:f.env.MODEL_DB});
+  assert.deepEqual(f.calls,[]);
+});
+test('minutely check dispatches a changed main head once with a cooldown',async()=>{
+  const f=fixture();
+  await f.worker.scheduled(event,f.env);
+  assert.equal(f.claim.result,204);
+  await f.worker.scheduled({...event,scheduledTime:time+3660000},f.env);
+  assert.equal(f.calls.filter(([,x])=>x.method==='POST').length,1);
+  f.head='b'.repeat(40);
+  await f.worker.scheduled({...event,scheduledTime:time+60000},f.env);
+  assert.equal(f.calls.filter(([,x])=>x.method==='POST').length,1);
+  await f.worker.scheduled({...event,scheduledTime:time+3720000},f.env);
+  assert.equal(f.calls.filter(([,x])=>x.method==='POST').length,2);
+});
+test('a failed dispatch is recorded and is not retried every minute',async()=>{
+  const f=fixture();f.status=403;
+  await assert.rejects(f.worker.scheduled(event,f.env),/upgrade_dispatch_http_403/);
+  await f.worker.scheduled({...event,scheduledTime:time+60000},f.env);
+  assert.equal(f.claim.result,403);
+  assert.equal(f.calls.filter(([,x])=>x.method==='POST').length,1);
+});
