@@ -9,6 +9,7 @@ on:
           - welcome
           - help
           - style
+          - redesign
         required: true
 concurrency:
   group: blueai-public-improvement
@@ -37,6 +38,7 @@ jobs:
             welcome) export IMPROVEMENT_TASK="Improve only the Persian welcome message. Make it short and helpful."; export PUBLIC_ALLOWED_FIELDS=welcome ;;
             help) export IMPROVEMENT_TASK="Improve only the Persian help message. Include /models, /admin, /cloudflare and the commands /improve welcome, /improve help, /improve style."; export PUBLIC_ALLOWED_FIELDS=help ;;
             style) export IMPROVEMENT_TASK="Improve only the response style. Choose a different style from the current one that suits everyday chat."; export PUBLIC_ALLOWED_FIELDS=style ;;
+            redesign) export IMPROVEMENT_TASK="Redesign all three public-facing behavior fields: Persian welcome, Persian help, and response style. Return exactly three changed fields: welcome, help, style. Preserve the original functionality and use a style different from the current one. In help keep /models, /admin, /cloudflare, /improve welcome, /improve help, /improve style, and /improve redesign."; export PUBLIC_ALLOWED_FIELDS=welcome,help,style ;;
             *) echo "Invalid public preset" >&2; exit 1 ;;
           esac
           test -n "${FREEMODEL_API_KEY:-}" || { echo "Add the FREEMODEL_API_KEY Actions secret." >&2; exit 1; }
@@ -55,3 +57,4 @@ jobs:
           ref="agent/improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git push origin "HEAD:refs/heads/$ref"
           printf '\n[Review candidate](https://github.com/%s/compare/main...%s)\n' "$GITHUB_REPOSITORY" "$ref" >> "$GITHUB_STEP_SUMMARY"
+
