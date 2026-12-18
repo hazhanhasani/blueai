@@ -1,0 +1,57 @@
+name: Propose a bounded Blue AI change
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: Public preset only; never enter chat text or credentials
+        type: choice
+        options:
+          - welcome
+          - help
+          - style
+        required: true
+concurrency:
+  group: blueai-public-improvement
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hazhanhasani/blueai'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate and test a public-safe change
+        env:
+          PUBLIC_PRESET: ${{ inputs.preset }}
+          FREEMODEL_API_KEY: ${{ secrets.FREEMODEL_API_KEY }}
+        run: |
+          set -euo pipefail
+          case "$PUBLIC_PRESET" in
+            welcome) export IMPROVEMENT_TASK="Improve only the Persian welcome message. Make it short and helpful."; export PUBLIC_ALLOWED_FIELDS=welcome ;;
+            help) export IMPROVEMENT_TASK="Improve only the Persian help message. Include /models, /admin, /cloudflare and the commands /improve welcome, /improve help, /improve style."; export PUBLIC_ALLOWED_FIELDS=help ;;
+            style) export IMPROVEMENT_TASK="Improve only the response style. Choose a different style from the current one that suits everyday chat."; export PUBLIC_ALLOWED_FIELDS=style ;;
+            *) echo "Invalid public preset" >&2; exit 1 ;;
+          esac
+          test -n "${FREEMODEL_API_KEY:-}" || { echo "Add the FREEMODEL_API_KEY Actions secret." >&2; exit 1; }
+          git switch -c "agent/improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          node tools/propose.mjs
+      - name: Push only the reviewed change candidate
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only)" = src/bot-behavior.mjs
+          test "$(git status --porcelain | wc -l)" -eq 1
+          git diff --check
+          git config user.name "blueai-staging[bot]"
+          git config user.email "blueai-staging@users.noreply.github.com"
+          git add -- src/bot-behavior.mjs
+          git commit -m "Propose tested bot behavior change"
+          ref="agent/improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git push origin "HEAD:refs/heads/$ref"
+          printf '\n[Review candidate](https://github.com/%s/compare/main...%s)\n' "$GITHUB_REPOSITORY" "$ref" >> "$GITHUB_STEP_SUMMARY"
