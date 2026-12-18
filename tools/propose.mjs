@@ -24,7 +24,10 @@ try{
  });
  const proposal=validateProposal(parseModel(result.text),behavior);
  const allowed=process.env.PUBLIC_ALLOWED_FIELDS;
- if(allowed&&(!['welcome','help','style'].includes(allowed)||proposal.changed.some(k=>k!==allowed)))throw new Error('public_preset_out_of_scope');
+ if(allowed){
+   const fields=allowed.split(',');
+   if(fields.some(k=>!['welcome','help','style'].includes(k))||new Set(fields).size!==fields.length||proposal.changed.length!==fields.length||fields.some(k=>!proposal.changed.includes(k)||Object.is(proposal.next[k],behavior[k])))throw new Error('public_preset_out_of_scope');
+ }
  const path=root+'/src/bot-behavior.mjs';
  const original=readFileSync(path,'utf8');
  try {
