@@ -30,3 +30,10 @@ test('does not switch to another model on exhaustion',async()=>{
  await assert.rejects(answerFromCatalog({key:'fake',messages:[{role:'user',content:'hi'}],http}),/402/);
  assert.equal(calls,1);
 });
+import {parseModel} from '../tools/parse-proposal.mjs';
+test('proposal parser handles surrounding commentary, not executable or multiple payloads',()=>{
+ const obj={summary:'safe',changes:{help:'متن { درست }'}};
+ assert.deepEqual(parseModel('نتیجه:\n'+JSON.stringify(obj)+'\nتمام.'),obj);
+ assert.throws(()=>parseModel('alert(1)'),/model_invalid_json/);
+ assert.throws(()=>parseModel('then '+JSON.stringify(obj)+' and '+JSON.stringify(obj)),/model_invalid_json/);
+});
