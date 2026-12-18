@@ -26,37 +26,37 @@ test('non-owner and bogus webhook cannot create a job',async()=>{
  for(const options of [{id:7},{secret:'wrong'}])assert.equal((await run('/improve متن سلام تغییر کند',options)).peer.length,0);
 });
 test('only private configured repo gets dispatch; no chat history or provider key forwarded',async()=>{
- const a=await run('/improve پیام خوش‌آمد کوتاه‌تر شود');
+ const a=await run('پیام خوش‌آمد ربات رو کوتاه‌تر کن');
  assert.equal(a.peer.length,3);assert.match(a.peer[2].url,/\/propose.yml\/dispatches$/);
  const data=JSON.parse(a.peer[2].init.body);
  assert.deepEqual(Object.keys(data.inputs),['task']);
  assert.equal(data.ref,'main');
  assert.doesNotMatch(a.peer[2].init.body,/fm_fake|stage-fake/);
- const b=await run('/improve پیام خوش‌آمد کوتاه‌تر شود',{privateRepo:false});
+ const b=await run('پیام خوش‌آمد ربات رو کوتاه‌تر کن',{privateRepo:false});
  assert.equal(b.peer.length,1);assert.match(b.body.text,/خصوصی/);
 });
 test('sensitive command payload does not leave Worker',async()=>{
- const a=await run('/improve use Bearer secret');
+ const a=await run('کلید Bearer secret ربات رو عوض کن');
  assert.equal(a.peer.length,0);
 });
 test('main bot stays safe when GitHub is not configured',async()=>{
- const r=await run('/improve پیام خوش‌آمد کوتاه‌تر شود',{settings:{...env,STAGING_GITHUB_TOKEN:undefined}});
+ const r=await run('پیام خوش‌آمد ربات رو کوتاه‌تر کن',{settings:{...env,STAGING_GITHUB_TOKEN:undefined}});
  assert.equal(r.peer.length,0);assert.match(r.body.text,/هنوز تنظیم نشده/);
 });
 test('admin is confirmed from Telegram identity, without consulting FreeModel',async()=>{
- for(const text of ['/admin','/whoami','من مدیر این ربات هستم تایید کن']){
+ for(const text of ['تأیید مدیر','تایید مدیر','من مدیر این ربات هستم تایید کن']){
    const r=await run(text);assert.equal(r.peer.length,0);assert.match(r.body.text,/تأیید شد/);
  }
  const r=await run('من مدیر این ربات هستم تایید کن',{id:7});
  assert.equal(r.peer.length,0);assert.equal(r.body,'OK');
 });
 test('catalog questions use FreeModel listing, not a completion',async()=>{
- for(const text of ['/models','لیست مدل های قابل انتخاب چیه؟','which models are available?']){
+ for(const text of ['فهرست مدل‌ها','لیست مدل های قابل انتخاب چیه؟','which models are available?']){
    const r=await run(text);assert.equal(r.peer.length,1);assert.match(r.peer[0].url,/\/v1\/models$/);assert.match(r.body.text,/gpt-6.2-astra/);
  }
 });
 test('Cloudflare command only reports own version binding, no account API access',async()=>{
- const r=await run('/cloudflare',{settings:{...env,CF_VERSION_METADATA:{id:'1234abcd-2345-3456-4567-123456789abc',tag:'secret_label'}}});
+ const r=await run('وضعیت ربات',{settings:{...env,CF_VERSION_METADATA:{id:'1234abcd-2345-3456-4567-123456789abc',tag:'secret_label'}}});
  assert.equal(r.peer.length,0);assert.match(r.body.text,/1234abcd/);assert.doesNotMatch(r.body.text,/secret_label/);
 });
 test('exact Persian upgrade request with “all models” is never a catalog request',async()=>{
@@ -89,31 +89,31 @@ test('coding requests prefer the coding profile when Sonnet is available',async(
 test('automatic readiness needs no enable flag and accepts the official GitHub URL',async()=>{
  const settings={...env,STAGING_GITHUB_REPO:'https://github.com/owner/bllueai-staging.git'};
  delete settings.STAGING_ENABLED;
- const r=await run('/upgrade_status',{settings});assert.equal(r.peer.length,2);assert.match(r.body.text,/workflow فعال پیدا شدند/);
- const d=await run('/improve متن سلام عوض شود',{settings});assert.equal(d.peer.length,3);assert.match(d.peer[2].url,/dispatches$/);
- const unsafe=await run('/improve متن سلام عوض شود',{settings:{...settings,STAGING_GITHUB_REPO:'https://github.com.attacker.example/owner/repo'}});
+ const r=await run('وضعیت ارتقا',{settings});assert.equal(r.peer.length,2);assert.match(r.body.text,/روند تست آماده/);
+ const d=await run('متن خوش آمد ربات رو عوض کن',{settings});assert.equal(d.peer.length,3);assert.match(d.peer[2].url,/dispatches$/);
+ const unsafe=await run('متن خوش آمد ربات رو عوض کن',{settings:{...settings,STAGING_GITHUB_REPO:'https://github.com.attacker.example/owner/repo'}});
  assert.equal(unsafe.peer.length,0);
 });
 test('missing or disabled workflow never gets a dispatch',async()=>{
  for(const workflow of ['missing','disabled_manually']){
-   const r=await run('/improve متن سلام عوض شود',{workflow});assert.equal(r.peer.length,2);assert.match(r.body.text,/هیچ درخواستی ارسال نشد/);
+   const r=await run('متن خوش آمد ربات رو عوض کن',{workflow});assert.equal(r.peer.length,2);assert.match(r.body.text,/هیچ درخواستی ارسال نشد/);
  }
 });
 test('approved public repo only gets preset enums, never Telegram text',async()=>{
  const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
- const a=await run('/improve welcome',{settings,privateRepo:false});
+ const a=await run('بهبود خوش‌آمد',{settings,privateRepo:false});
  assert.equal(a.peer.length,3);
  assert.deepEqual(JSON.parse(a.peer[2].init.body),{ref:'main',inputs:{preset:'welcome'}});
- const b=await run('/improve متن خوش آمد را طبق اطلاعات شخصی من عوض کن',{settings,privateRepo:false});
+ const b=await run('متن خوش آمد ربات را طبق اطلاعات شخصی من عوض کن',{settings,privateRepo:false});
  assert.equal(b.peer.length,0);assert.match(b.body.text,/بیرون از محدوده/);
- const wrong=await run('/improve welcome',{privateRepo:false});assert.equal(wrong.peer.length,1);
+ const wrong=await run('بهبود خوش‌آمد',{privateRepo:false});assert.equal(wrong.peer.length,1);
 });
 test('redesign directives directly dispatch the public preset; menu alone stays read-only',async()=>{
  const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
- for(const words of ['خودتو ریدیزاین کن','کامل ریدیزاین','/redesign']){
+ for(const words of ['خودتو ریدیزاین کن','کامل ریدیزاین','بازطراحی کامل']){
    const r=await run(words,{settings,privateRepo:false});assert.equal(r.peer.length,3);assert.deepEqual(JSON.parse(r.peer[2].init.body).inputs,{preset:'redesign'});
  }
- const menu=await run('درخواست ارتقا',{settings,privateRepo:false});assert.equal(menu.peer.length,0);assert.equal(menu.body.reply_markup.force_reply,true);
+ const menu=await run('درخواست ارتقا',{settings,privateRepo:false});assert.equal(menu.peer.length,0);assert.ok(menu.body.reply_markup.keyboard.flat().some(x=>x.text==='بازطراحی کامل'));
 });
 test('“all” triggers the combined public preset only as reply to the recent bot menu',async()=>{
  const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
@@ -122,7 +122,7 @@ test('“all” triggers the combined public preset only as reply to the recent 
  const r=await run('همه',{settings,privateRepo:false,previous:recent});
  assert.deepEqual(JSON.parse(r.peer[2].init.body),{ref:'main',inputs:{preset:'redesign'}});
  for(const previous of [undefined,{...recent,date:recent.date-1000},{...recent,from:{is_bot:false}},{...recent,text:'دیگر'}]){
-   const b=await run('همه',{settings,privateRepo:false,previous});assert.equal(b.peer.length,0);assert.match(b.body.text,/improve redesign/);
+   const b=await run('همه',{settings,privateRepo:false,previous});assert.equal(b.peer.length,0);assert.match(b.body.text,/بازطراحی کامل/);
  }
 });
 test('chat output removes raw bold markers but keeps fenced code',async()=>{
@@ -130,9 +130,9 @@ test('chat output removes raw bold markers but keeps fenced code',async()=>{
  assert.match(a.body.text,/(?:^|\n)سلام\n/);assert.match(a.body.text,/\*\*keep\*\*/);
 });
 test('owner can read only fixed public source file paths, without a model call',async()=>{
- const r=await run('/source worker.mjs');assert.equal(r.peer.length,1);assert.match(r.peer[0].url,/\/repos\/hazhanhasani\/blueai\/contents\/worker.mjs\?ref=main$/);assert.match(r.body.text,/export const behavior/);
- const no=await run('/source ../.env');assert.equal(no.peer.length,0);
- const unauthorized=await run('/source worker.mjs',{id:7});assert.equal(unauthorized.peer.length,0);
+ const r=await run('کد ورکر');assert.equal(r.peer.length,1);assert.match(r.peer[0].url,/\/repos\/hazhanhasani\/blueai\/contents\/worker.mjs\?ref=main$/);assert.match(r.body.text,/export const behavior/);
+ const no=await run('کد ../.env');assert.ok(no.peer.every(x=>!x.url.includes('/contents/')));
+ const unauthorized=await run('کد ورکر',{id:7});assert.equal(unauthorized.peer.length,0);
 });
 test('mapped natural owner directives send presets, never raw request',async()=>{
  const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
@@ -140,4 +140,18 @@ test('mapped natural owner directives send presets, never raw request',async()=>
  assert.equal(a.peer.length,3);assert.deepEqual(JSON.parse(a.peer[2].init.body).inputs,{preset:'welcome'});
  const b=await run('به ربات دسترسی کامل بده و کلیدها رو عوض کن',{settings,privateRepo:false});
  assert.equal(b.peer.length,0);
+});
+test('only start remains a slash command, legacy commands show menu without side effects',async()=>{
+ for(const cmd of ['/models','/admin','/source','/improve redesign','/cloudflare','/help']){
+  const r=await run(cmd);assert.equal(r.peer.length,0);assert.match(r.body.text,/\/start/);assert.doesNotMatch(r.body.text,/\/(?!start\b)[a-z_-]+/i);
+ }
+});
+test('exact quoted “شروع کن” and “شروع به آپدیت خودت کن” both dispatch one public redesign',async()=>{
+ const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
+ const menu=await run('درخواست ارتقا',{settings,privateRepo:false});
+ const previous={text:menu.body.text,from:{is_bot:true,username:'bllueaibot'},chat:{id:1234567890},date:Math.floor(Date.now()/1000)};
+ for(const [prompt,reply] of [['شروع کن',previous],['شروع به آپدیت خودت کن',undefined]]){
+  const r=await run(prompt,{settings,privateRepo:false,previous:reply});
+  assert.deepEqual(JSON.parse(r.peer[2].init.body).inputs,{preset:'redesign'});
+ }
 });
