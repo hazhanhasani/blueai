@@ -1,13 +1,10 @@
 import {execFileSync} from 'node:child_process';
 import {writeFileSync,readFileSync} from 'node:fs';
+import {parseModel} from './parse-proposal.mjs';
 import {behavior} from '../src/bot-behavior.mjs';
 import {answerFromCatalog} from '../src/models.mjs';
 import {compileBehavior,safeTask,validateProposal} from '../src/policy.mjs';
 const git=(args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
-function parseModel(text){
- const normalized=text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1');
- return JSON.parse(normalized);
-}
 try{
  const root=git(['rev-parse','--show-toplevel']);
  const ref=git(['branch','--show-current']);
@@ -17,14 +14,17 @@ try{
  if(ownSource.trim()!==compileBehavior(behavior).trim()||ownSource.length>3000)throw new Error('behavior_source_unverified');
  const fixture=process.argv[2]==='--fixture'?process.argv[3]:null;
  if(fixture&&process.env.GITHUB_ACTIONS==='true')throw new Error('fixture_not_allowed_in_ci');
- const result=fixture?{model:'test-fixture',text:readFileSync(fixture,'utf8')}:await answerFromCatalog({
+ const answer=async(clarify=false)=>fixture?{model:'test-fixture',text:readFileSync(fixture,'utf8')}:await answerFromCatalog({
    key:process.env.FREEMODEL_API_KEY,task:'coding',
    messages:[
-    {role:'system',content:'Propose a change only to this bot’s user-facing behavior. Return JSON only: {"summary":"short description","changes":{}}. Allowed keys: welcome and help (Persian strings without URLs), language (fa/en/auto), style (concise/balanced/detailed), maxVisibleChars (integer 400–3900). Do not propose secrets, deployments, shell commands, network calls, or changes to authorization. Only change fields needed for the request. If it is out of scope, return an empty changes object.'},
+    {role:'system',content:'Propose a change only to this bot’s user-facing behavior. Return JSON only: {"summary":"short description","changes":{}}. Allowed keys: welcome and help (Persian strings without URLs), language (fa/en/auto), style (concise/balanced/detailed), maxVisibleChars (integer 400–3900). Do not propose secrets, deployments, shell commands, network calls, or changes to authorization. Only change fields needed for the request. If it is out of scope, return an empty changes object.'+(clarify?' The previous response could not be parsed. Emit one valid JSON object without commentary or Markdown.':'')},
     {role:'user',content:JSON.stringify({request:task,sourceFile:'src/bot-behavior.mjs',currentSource:ownSource,editable:behavior})},
    ],
  });
- const proposal=validateProposal(parseModel(result.text),behavior);
+ let result=await answer();
+ let parsed;
+ try {parsed=parseModel(result.text);} catch (e) {if(fixture||e.message!=='model_invalid_json')throw e;result=await answer(true);parsed=parseModel(result.text);}
+ const proposal=validateProposal(parsed,behavior);
  const allowed=process.env.PUBLIC_ALLOWED_FIELDS;
  if(allowed){
    const fields=allowed.split(',');
@@ -36,7 +36,7 @@ try{
    writeFileSync(path,compileBehavior(proposal.next));
    const changed=git(['diff','--name-only']);
    if(changed!=='src/bot-behavior.mjs')throw new Error('unexpected_changed_file');
-   execFileSync(process.execPath,['--test','test/stage.test.mjs','test/worker.test.mjs'],{cwd:root,stdio:'inherit',timeout:20000,
+   execFileSync(process.execPath,['--test','test/stage.test.mjs','test/worker.test.mjs','test/ensemble.test.mjs'],{cwd:root,stdio:'inherit',timeout:20000,
       env:{PATH:process.env.PATH??'',LANG:'C.UTF-8'}});
  } catch(error) {
    writeFileSync(path,original);
