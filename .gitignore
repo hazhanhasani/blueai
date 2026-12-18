@@ -1,0 +1,5 @@
+.env
+.env.*
+.dev.vars
+*.pem
+node_modules/

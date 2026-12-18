@@ -1,0 +1,186 @@
+import {behavior} from './src/bot-behavior.mjs';
+import {safeTask} from './src/policy.mjs';
+import {answerFromCatalog,getModelCatalog,selectModels} from './src/models.mjs';
+const ok = () => new Response('OK',{headers:{'Cache-Control':'no-store'}});
+const secretFormat = /^[A-Za-z0-9_-]{32,256}$/;
+const PUBLIC_PROJECT = 'hazhanhasani/blueai';
+const PUBLIC_PRESETS = new Set(['welcome','help','style']);
+
+function equalSecret(input, expected) {
+  if (input.length !== expected.length) return false;
+  let diff = 0;
+  for (let i=0; i<expected.length; i++) diff |= input.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+
+class SizeLimitError extends Error {}
+async function boundedJson(body, maxBytes) {
+  if (!body) throw new SyntaxError('missing_body');
+  const input=body.getReader();
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  let size=0, text='';
+  try {
+    for (;;) {
+      const {done,value}=await input.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>maxBytes)throw new SizeLimitError();
+      text+=decoder.decode(value,{stream:true});
+    }
+    return JSON.parse(text+decoder.decode());
+  } catch (error) {
+    await input.cancel().catch(()=>{});
+    throw error;
+  } finally { input.releaseLock(); }
+}
+function assistantText(content) {
+  if(typeof content==='string')return content.trim();
+  if(!Array.isArray(content))return '';
+  return content.filter(x=>x?.type==='text'||x?.type==='output_text')
+    .map(x=>typeof x.text==='string'?x.text:'').join('\n').trim();
+}
+
+export function splitMessage(text) {
+  const parts = [];
+  let part = '';
+  for (const cp of text) {
+    if (part.length + cp.length > 3900) { parts.push(part); part = ''; }
+    part += cp;
+  }
+  if (part) parts.push(part);
+  return parts;
+}
+
+export function makeWorker(http = (...args) => fetch(...args)) {
+  function reply(chat, text, keyboard) {
+    const chunks=splitMessage(text);
+    const first=chunks[0]??'پاسخ خالی بود. دوباره تلاش کن.';
+    const safe=chunks.length>1?first+'\n[پاسخ کوتاه شد.]':first;
+    return Response.json({method:'sendMessage',chat_id:chat,text:safe,...(keyboard?{reply_markup:keyboard}:{})},{headers:{'Cache-Control':'no-store'}});
+  }
+  async function stagingReadiness(env) {
+    const input=(env.STAGING_GITHUB_REPO??'').trim();
+    const repo=input.match(/^(?:https:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i)?.[1];
+    if(!repo||!env.STAGING_GITHUB_TOKEN)
+      return {ok:false,message:'اتصال مخزن آزمایشی هنوز تنظیم نشده است.'};
+    const headers={Authorization:'Bearer '+env.STAGING_GITHUB_TOKEN,Accept:'application/vnd.github+json'};
+    const base='https://api.github.com/repos/'+repo;
+    const check=await http(base,{method:'GET',redirect:'manual',headers,signal:AbortSignal.timeout(5000)});
+    if(!check.ok)return {ok:false,message:'GitHub دسترسی به مخزن تنظیم‌شده را تأیید نکرد.'};
+    const details=await check.json().catch(()=>null);
+    const approvedPublic=details?.private===false&&repo.toLowerCase()===PUBLIC_PROJECT;
+    if((details?.private!==true&&!approvedPublic)||details.default_branch!=='main'||details.full_name?.toLowerCase()!==repo.toLowerCase())
+      return {ok:false,message:'این مخزن برای ارتقا مجاز نیست؛ فقط مخزن خصوصی یا پروژهٔ عمومی blueai با شاخهٔ پیش‌فرض main پذیرفته می‌شود.'};
+    const workflowURL=base+'/actions/workflows/propose.yml';
+    const checkWorkflow=await http(workflowURL,{method:'GET',redirect:'manual',headers,signal:AbortSignal.timeout(5000)});
+    if(checkWorkflow.status===404)return {ok:false,message:'فایل workflow به نام propose.yml در GitHub پیدا نشد یا توکن اجازهٔ دیدنش را ندارد.'};
+    if(!checkWorkflow.ok)return {ok:false,message:'GitHub دسترسی به workflow را تأیید نکرد.'};
+    const workflow=await checkWorkflow.json().catch(()=>null);
+    if(workflow?.path!=='.github/workflows/propose.yml'||workflow.state!=='active')
+      return {ok:false,message:'workflow مورد انتظار در مخزن فعال نیست.'};
+    return {ok:true,repo,headers,workflowURL,public:approvedPublic};
+  }
+  async function respond(env, message) {
+    const chat = message.chat.id;
+    const prompt = typeof message.text === 'string' ? message.text.trim() : '';
+    const fa=prompt.normalize('NFKC').replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\u064b-\u065fـ]/g,'').replace(/[\u200c\u200d]/g,' ').replace(/\s+/g,' ').toLowerCase();
+    const keyboard={keyboard:[[{text:'فهرست مدل‌ها'},{text:'درخواست ارتقا'}],[{text:'تأیید مدیر'},{text:'وضعیت ربات'}]],resize_keyboard:true,is_persistent:true};
+    if (/^\/start(?:@\w+)?(?:\s|$)/i.test(prompt)) return reply(chat,'Bllue AI | دستیار خصوصی\n\n'+behavior.welcome+'\nاز منوی پایین می‌تونی وضعیت ربات رو ببینی یا درخواست ارتقا بدی.',keyboard);
+    if (/^\/help(?:@\w+)?(?:\s|$)/i.test(prompt)) return reply(chat,behavior.help,keyboard);
+    if (fa==='درخواست ارتقا') return reply(chat,'چه چیزی رو در ربات تغییر بدم؟ مثلاً «متن خوش‌آمد ربات رو کوتاه‌تر کن». تغییرهای کد فقط روی شاخهٔ آزمایشی تست می‌شن.',keyboard);
+    if (/^\/(setup|pair)(?:\s|$)/i.test(prompt)) return ok();
+    const isAdmin=fa==='تایید مدیر'||fa==='تأیید مدیر'||/^\/(?:whoami|admin)(?:@\w+)?$/i.test(prompt)||
+      /(?:من.{0,18}(?:مدیر|ادمین).{0,28}(?:هستم|ام)|(?:مدیر|ادمین).{0,25}(?:بودن|هستم|منم).{0,18}(?:تایید|تأیید))/.test(fa);
+    if(isAdmin)return reply(chat,'تأیید شد: این پیام از حساب تلگرامی ثبت‌شده به‌عنوان مدیر Bllue AI آمده است. شناسه را خود ربات بررسی کرد؛ مدل در این تأیید نقشی ندارد.');
+    if(fa==='وضعیت ربات'||/^\/(?:cloudflare|status)(?:@\w+)?$/i.test(prompt)){
+      const info=env.CF_VERSION_METADATA;
+      const id=typeof info?.id==='string'&&/^[a-f0-9-]{20,50}$/i.test(info.id)?info.id:'نامشخص';
+      return reply(chat,'Cloudflare Worker: bllueaibot\nنسخهٔ در حال اجرا: '+id+'\nدسترسی: فقط خواندن اطلاعات نسخهٔ همین Worker. مدیریت حساب، مشاهدهٔ کلیدها و انتشار خودکار فعال نیستند.');
+    }
+    const advisoryQuery=/^(?:چطور|چگونه|چجوری|آیا میشود|آیا می شود|how (?:do|can|should)|can you explain)/i.test(fa);
+    const changeVerb=/(?:اپدیت|آپدیت|به روزرسانی|بروزرسانی|ارتقا|بازنویسی|تغییر|اصلاح|ادغام|بهتر|عوض|طراحی)/.test(fa);
+    const botTarget=/(?:ربات|ورکر|worker|کد اصلی|خودت|خودش|bllue)/i.test(fa);
+    const actionWord=/(?:می\s*خوا|میخوام|کن(?:ی|ید|م)?(?:\s|$)|بده|بگیره|بساز|بگیر|بزن|اضافه)/.test(fa);
+    const naturalImprove=!advisoryQuery&&changeVerb&&botTarget&&actionWord;
+    const isModels=!naturalImprove&&(
+      /^\/(?:models|model)(?:@\w+)?$/i.test(prompt)||
+      /^(?:فهرست|لیست)(?:\s+همه(?:\s*ی)?|\s+تمامی)?\s+مدل(?:\s*ها)?(?:\s|$)/.test(fa)||
+      /^(?:چه|کدوم|کدام)\s+مدل|^مدل\s*های\s+(?:قابل انتخاب|در دسترس|قابل ارائه)|^چه\s+مدل\s+هایی\s+داری/.test(fa)||
+      /^(?:(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:the\s+)?(?:available\s+)?models|(?:which|what)\b.{0,30}\bmodels\b|models\b.{0,20}\bavailable\b)/i.test(fa));
+    if(isModels){
+      try{
+        const list=await getModelCatalog({key:env.FREEMODEL_API_KEY,http});
+        const chatModels=[...new Set(list.filter(x=>x.type==='chat').map(x=>x.id))];
+        const others=[...new Set(list.filter(x=>x.type!=='chat').map(x=>x.id))];
+        const eligible=selectModels(list,'chat').length;
+        const display=chatModels.map(x=>'• '+x).join('\n')||'مدل متنی در فهرست نیست.';
+        return reply(chat,'فهرست زندهٔ FreeModel برای کلید فعلی: '+chatModels.length+' مدل متنی\n'+display+'\n\n'+eligible+' مدل متنی با سقف قیمت ربات سازگارند.'+(others.length?'\nغیرمتنی (برای گفت‌وگو استفاده نمی‌شوند): '+others.join('، '):'')+'\nحضور در فهرست به معنی پاسخ‌گویی قطعی نیست.');
+      } catch {return reply(chat,'فهرست مدل‌ها از FreeModel دریافت نشد. این پاسخ از مدل زبانی نیامده است.');}
+    }
+
+    if(/^\/(?:upgrade_status|improve\s+status)$/i.test(prompt)){
+      try {
+        const state=await stagingReadiness(env);
+        return reply(chat,state.ok?(state.public?'مخزن عمومی blueai و workflow فعال‌اند. فقط /improve welcome، /improve help یا /improve style را بفرست؛ متن آزاد به مخزن عمومی نمی‌رود.':'مخزن خصوصی و workflow فعال پیدا شدند. می‌توانی /improve و بعد متن تغییر را بفرستی. هنوز هیچ کاری اجرا نشده است.'):state.message+' این بررسی هیچ کاری اجرا نکرد.');
+      } catch {return reply(chat,'نتوانستم وضعیت GitHub را بررسی کنم. هیچ کاری اجرا نشده است.');}
+    }
+    const improve=prompt.match(/^\/improve(?:@\w+)?(?:\s+([\s\S]+))?$/i)??(naturalImprove?[prompt,prompt]:null);
+    if(improve){
+      let task;
+      try {task=safeTask(improve[1]);}catch{return reply(chat,'در یک پیام کوتاه و بدون کلید یا نشانی، تغییر موردنظرت را بنویس. مثال: /improve متن سلام ربات کوتاه‌تر شود');}
+      try{
+        const state=await stagingReadiness(env);
+        if(!state.ok)return reply(chat,state.message+' هیچ درخواستی ارسال نشد.');
+        const preset=task.toLowerCase();
+        if(state.public&&!PUBLIC_PRESETS.has(preset))return reply(chat,'مخزن عمومی است و هیچ متن آزادی به GitHub نمی‌فرستم. یکی را بفرست: /improve welcome برای خوش‌آمد، /improve help برای راهنما یا /improve style برای لحن. هنوز درخواستی ثبت نشده است.');
+        const r=await http(state.workflowURL+'/dispatches',{
+          method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
+          headers:{...state.headers,'Content-Type':'application/json'},
+          body:JSON.stringify({ref:'main',inputs:state.public?{preset}:{task}})
+        });
+        return reply(chat,r.ok?'درخواست در صف تستِ شاخهٔ آزمایشی ثبت شد. نسخهٔ اصلی تغییری نکرده است.\nhttps://github.com/'+state.repo+'/actions/workflows/propose.yml':'GitHub درخواست را نپذیرفت. مجوز Actions: Read and write توکن همین مخزن را بررسی کن.');
+      }catch{return reply(chat,'ارتباط با مخزن آزمایشی برقرار نشد. هیچ تغییری منتشر نشده است.');}
+    }
+    if (!prompt || prompt.length > 4000) return reply(chat,'لطفاً یک پیام متنی حداکثر ۴۰۰۰ نویسه‌ای بفرست.');
+    if (!env.FREEMODEL_API_KEY) return reply(chat,'کلید FreeModel هنوز روی Worker تنظیم نشده است.');
+    let answer;
+    try {
+      const tone={concise:'Be concise.',balanced:'Give a balanced answer.',detailed:'Give a detailed answer.'}[behavior.style];
+      const language={fa:'Reply in Persian by default.',en:'Reply in English by default.',auto:'Use the user’s language by default.'}[behavior.language];
+      const codingTask=/(?:کد(?:نویسی)?|برنامه نویسی|باگ|دیباگ|طراحی سیستم|javascript|typescript|python|code|debug|refactor)/i.test(fa);
+      const result=await answerFromCatalog({key:env.FREEMODEL_API_KEY,http,task:codingTask?'coding':'chat',messages:[{role:'system',content:language+' '+tone+' Honor an explicit language request. You answer inside Bllue AI. Do not infer your identity or account permissions from training; the bot verifies owners and reports model names. For a model list point to /models, for owner status point to /admin.'},{role:'user',content:prompt}]});
+      const visible=[...result.text];
+      answer=(result.model==='gpt-6.2-astra'?'':'مدل پاسخ‌گو: '+result.model+'\n\n')+visible.slice(0,behavior.maxVisibleChars).join('')+(visible.length>behavior.maxVisibleChars?'\n[پاسخ کوتاه شد.]':'');
+    } catch(e) {
+      answer=e?.message==='model_http_402'||e?.message==='model_http_429'?'سهمیه یا محدودیت درخواست FreeModel به سقف رسیده است.':/^(catalog|model)_http_(401|403)$/.test(e?.message??'')?'FreeModel دسترسی کلید به کاتالوگ یا مدل را تأیید نکرد.':'مدل مناسب در فهرست FreeModel در دسترس نیست یا پاسخ معتبر نداد.';
+    }
+    return reply(chat,answer);
+  }
+  return {
+    async fetch(request, env) {
+      if (new URL(request.url).pathname !== '/telegram') return new Response('Not found',{status:404});
+      if (request.method !== 'POST') return new Response('Method not allowed',{status:405,headers:{Allow:'POST'}});
+      if (!secretFormat.test(env.WEBHOOK_SECRET??'') ||
+          !/^[1-9]\d{0,15}$/.test(env.OWNER_ID??'')) return new Response('Unavailable',{status:503});
+      if (!equalSecret(request.headers.get('X-Telegram-Bot-Api-Secret-Token')??'',env.WEBHOOK_SECRET)) {
+        return new Response('Forbidden',{status:403});
+      }
+      if (Number(request.headers.get('Content-Length')??0) > 32768) return new Response('Too large',{status:413});
+      let update;
+      try {
+        update=await boundedJson(request.body,32768);
+      } catch (error) {
+        return error instanceof SizeLimitError?new Response('Too large',{status:413}):new Response('Bad request',{status:400});
+      }
+      const msg=update?.message;
+      if (msg?.chat?.type!=='private' || msg?.from?.is_bot ||
+          !Number.isSafeInteger(msg?.from?.id) || msg.from.id<=0 ||
+          String(msg.from.id)!==env.OWNER_ID || msg.chat.id!==msg.from.id) return ok();
+      return respond(env,msg);
+    },
+  };
+}
+
+export default makeWorker();
+
+
