@@ -4,7 +4,8 @@ import {answerFromCatalog,getModelCatalog,selectModels} from './src/models.mjs';
 const ok = () => new Response('OK',{headers:{'Cache-Control':'no-store'}});
 const secretFormat = /^[A-Za-z0-9_-]{32,256}$/;
 const PUBLIC_PROJECT = 'hazhanhasani/blueai';
-const PUBLIC_PRESETS = new Set(['welcome','help','style']);
+const PUBLIC_PRESETS = new Set(['welcome','help','style','redesign']);
+const REDESIGN_PROMPT = 'بازطراحی Bllue AI\n\nمی‌تونم متن خوش‌آمد، راهنما و لحن جواب‌ها رو بازطراحی کنم. برای هر سه، به همین پیام «همه» جواب بده یا /improve redesign رو بفرست. تغییرها اول روی شاخهٔ جدا تست می‌شن. تم و فونت خود تلگرام و انتشار نسخهٔ اصلی از اینجا تغییر نمی‌کنن.';
 
 function equalSecret(input, expected) {
   if (input.length !== expected.length) return false;
@@ -88,7 +89,16 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     const keyboard={keyboard:[[{text:'فهرست مدل‌ها'},{text:'درخواست ارتقا'}],[{text:'تأیید مدیر'},{text:'وضعیت ربات'}]],resize_keyboard:true,is_persistent:true};
     if (/^\/start(?:@\w+)?(?:\s|$)/i.test(prompt)) return reply(chat,'Bllue AI | دستیار خصوصی\n\n'+behavior.welcome+'\nاز منوی پایین می‌تونی وضعیت ربات رو ببینی یا درخواست ارتقا بدی.',keyboard);
     if (/^\/help(?:@\w+)?(?:\s|$)/i.test(prompt)) return reply(chat,behavior.help,keyboard);
-    if (fa==='درخواست ارتقا') return reply(chat,'چه چیزی رو در ربات تغییر بدم؟ مثلاً «متن خوش‌آمد ربات رو کوتاه‌تر کن». تغییرهای کد فقط روی شاخهٔ آزمایشی تست می‌شن.',keyboard);
+    const previous=message.reply_to_message;
+    const seconds=typeof previous?.date==='number'?Math.floor(Date.now()/1000)-previous.date:Infinity;
+    const repliesToBotMenu=previous?.from?.is_bot===true&&previous.from.username?.toLowerCase()==='bllueaibot'&&previous.chat?.id===chat&&seconds>=0&&seconds<=900&&previous.text===REDESIGN_PROMPT;
+    const allChoice=/^(?:همه(?:\s*ی\s+موارد)?|همگی|all)$/i.test(fa);
+    const redesignFollowup=repliesToBotMenu&&allChoice;
+    const isRedesignRequest=fa==='درخواست ارتقا'||/^\/redesign(?:@\w+)?$/i.test(prompt)||
+      /^(?:کامل\s*)?(?:ری\s*دیزاین|بازطراحی)(?:\s*(?:کامل|کن))?$/.test(fa)||
+      /(?:خود(?:ت|شو|تو)|ربات).{0,26}(?:ری\s*دیزاین|بازطراحی)/.test(fa);
+    if(isRedesignRequest)return reply(chat,REDESIGN_PROMPT,{force_reply:true,input_field_placeholder:'برای هر سه بنویس: همه'});
+    if(allChoice&&!redesignFollowup)return reply(chat,'اگر منظورت هر سه بخش بازطراحی رباته، /improve redesign رو بفرست تا طرح آزمایشی ساخته بشه. تا وقتی دستور روشن نباشه، هیچ کاری شروع نمی‌شه.',keyboard);
     if (/^\/(setup|pair)(?:\s|$)/i.test(prompt)) return ok();
     const isAdmin=fa==='تایید مدیر'||fa==='تأیید مدیر'||/^\/(?:whoami|admin)(?:@\w+)?$/i.test(prompt)||
       /(?:من.{0,18}(?:مدیر|ادمین).{0,28}(?:هستم|ام)|(?:مدیر|ادمین).{0,25}(?:بودن|هستم|منم).{0,18}(?:تایید|تأیید))/.test(fa);
@@ -122,10 +132,10 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     if(/^\/(?:upgrade_status|improve\s+status)$/i.test(prompt)){
       try {
         const state=await stagingReadiness(env);
-        return reply(chat,state.ok?(state.public?'مخزن عمومی blueai و workflow فعال‌اند. فقط /improve welcome، /improve help یا /improve style را بفرست؛ متن آزاد به مخزن عمومی نمی‌رود.':'مخزن خصوصی و workflow فعال پیدا شدند. می‌توانی /improve و بعد متن تغییر را بفرستی. هنوز هیچ کاری اجرا نشده است.'):state.message+' این بررسی هیچ کاری اجرا نکرد.');
+        return reply(chat,state.ok?(state.public?'مخزن عمومی blueai و workflow فعال‌اند. برای هر سه بخش /improve redesign را بفرست، یا welcome، help یا style را جدا انتخاب کن؛ متن آزاد به مخزن عمومی نمی‌رود.':'مخزن خصوصی و workflow فعال پیدا شدند. می‌توانی /improve و بعد متن تغییر را بفرستی. هنوز هیچ کاری اجرا نشده است.'):state.message+' این بررسی هیچ کاری اجرا نکرد.');
       } catch {return reply(chat,'نتوانستم وضعیت GitHub را بررسی کنم. هیچ کاری اجرا نشده است.');}
     }
-    const improve=prompt.match(/^\/improve(?:@\w+)?(?:\s+([\s\S]+))?$/i)??(naturalImprove?[prompt,prompt]:null);
+    const improve=redesignFollowup?['/improve redesign','redesign']:(prompt.match(/^\/improve(?:@\w+)?(?:\s+([\s\S]+))?$/i)??(naturalImprove?[prompt,prompt]:null));
     if(improve){
       let task;
       try {task=safeTask(improve[1]);}catch{return reply(chat,'در یک پیام کوتاه و بدون کلید یا نشانی، تغییر موردنظرت را بنویس. مثال: /improve متن سلام ربات کوتاه‌تر شود');}
@@ -133,7 +143,7 @@ export function makeWorker(http = (...args) => fetch(...args)) {
         const state=await stagingReadiness(env);
         if(!state.ok)return reply(chat,state.message+' هیچ درخواستی ارسال نشد.');
         const preset=task.toLowerCase();
-        if(state.public&&!PUBLIC_PRESETS.has(preset))return reply(chat,'مخزن عمومی است و هیچ متن آزادی به GitHub نمی‌فرستم. یکی را بفرست: /improve welcome برای خوش‌آمد، /improve help برای راهنما یا /improve style برای لحن. هنوز درخواستی ثبت نشده است.');
+        if(state.public&&!PUBLIC_PRESETS.has(preset))return reply(chat,'مخزن عمومی است و هیچ متن آزادی به GitHub نمی‌فرستم. یکی را بفرست: /improve welcome برای خوش‌آمد، /improve help برای راهنما یا /improve style برای لحن. برای هر سه: /improve redesign. هنوز درخواستی ثبت نشده است.');
         const r=await http(state.workflowURL+'/dispatches',{
           method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
           headers:{...state.headers,'Content-Type':'application/json'},
@@ -149,8 +159,8 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       const tone={concise:'Be concise.',balanced:'Give a balanced answer.',detailed:'Give a detailed answer.'}[behavior.style];
       const language={fa:'Reply in Persian by default.',en:'Reply in English by default.',auto:'Use the user’s language by default.'}[behavior.language];
       const codingTask=/(?:کد(?:نویسی)?|برنامه نویسی|باگ|دیباگ|طراحی سیستم|javascript|typescript|python|code|debug|refactor)/i.test(fa);
-      const result=await answerFromCatalog({key:env.FREEMODEL_API_KEY,http,task:codingTask?'coding':'chat',messages:[{role:'system',content:language+' '+tone+' Honor an explicit language request. You answer inside Bllue AI. Do not infer your identity or account permissions from training; the bot verifies owners and reports model names. For a model list point to /models, for owner status point to /admin.'},{role:'user',content:prompt}]});
-      const visible=[...result.text];
+      const result=await answerFromCatalog({key:env.FREEMODEL_API_KEY,http,task:codingTask?'coding':'chat',messages:[{role:'system',content:language+' '+tone+' Honor an explicit language request. Use plain text, not Markdown styling. You answer inside Bllue AI. Do not promise to redesign the Telegram app or modify production; point to /redesign for the supported approval flow. Do not infer your identity or account permissions from training; the bot verifies owners and reports model names. For a model list point to /models, for owner status point to /admin.'},{role:'user',content:prompt}]});
+      const visible=[...result.text.split(/(```[\s\S]*?```)/g).map((part,i)=>i%2?part:part.replace(/\*\*([^*\n]+)\*\*/g,'$1')).join('')];
       answer=(result.model==='gpt-6.2-astra'?'':'مدل پاسخ‌گو: '+result.model+'\n\n')+visible.slice(0,behavior.maxVisibleChars).join('')+(visible.length>behavior.maxVisibleChars?'\n[پاسخ کوتاه شد.]':'');
     } catch(e) {
       answer=e?.message==='model_http_402'||e?.message==='model_http_429'?'سهمیه یا محدودیت درخواست FreeModel به سقف رسیده است.':/^(catalog|model)_http_(401|403)$/.test(e?.message??'')?'FreeModel دسترسی کلید به کاتالوگ یا مدل را تأیید نکرد.':'مدل مناسب در فهرست FreeModel در دسترس نیست یا پاسخ معتبر نداد.';
@@ -183,4 +193,5 @@ export function makeWorker(http = (...args) => fetch(...args)) {
 }
 
 export default makeWorker();
+
 
