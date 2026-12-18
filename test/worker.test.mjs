@@ -209,3 +209,93 @@ test('a failed dispatch is recorded and is not retried every minute',async()=>{
   assert.equal(f.claim.result,403);
   assert.equal(f.calls.filter(([,x])=>x.method==='POST').length,1);
 });
+
+{
+const origin='https://example.test';
+const route=(path,options)=>new Request(origin+path,options);
+const headers={'Origin':origin,'Content-Type':'application/json'};
+const env={OWNER_ID:'7',WEBHOOK_SECRET:'s'.repeat(40),STAGING_GITHUB_REPO:'hazhanhasani/blueai',STAGING_GITHUB_TOKEN:'test-gh',FREEMODEL_API_KEY:'test-ai'};
+function harness(){
+ const entries=new Map(), activity=new Map(), calls=[];
+ const w=makeWorker(async (url,options)=>{
+  calls.push([url,options]);
+  if(url.endsWith('/models'))return Response.json({data:['claude-sonnet-5-5','deepseek-v4.1-flash-1017','gpt-5.6-terra'].map(id=>({id,type:'chat',pricing:{input_per_1k:.01,output_per_1k:.01}}))});
+  if(url.endsWith('/chat/completions')){const {model}=JSON.parse(options.body);return Response.json({model,choices:[{message:{content:'پیشنهاد '+model}}]});}
+  if(url.endsWith('/actions/workflows/propose.yml/dispatches'))return new Response(null,{status:204});
+  if(url.endsWith('/actions/workflows/propose.yml'))return Response.json({path:'.github/workflows/propose.yml',state:'active'});
+  if(url.endsWith('/repos/hazhanhasani/blueai'))return Response.json({full_name:'hazhanhasani/blueai',private:false,default_branch:'main'});
+  throw Error('unexpected URL');
+ });
+ const MODEL_DB={prepare(sql){return {bind(...args){const [key,a,b,c]=args;return {
+  async first(){
+   const e=entries.get(key); if(!e||e.kind!==a||e.owner!==b||e.until<=c)return null;
+   if(sql.startsWith('DELETE'))entries.delete(key);
+   return {ok:1};
+  },
+  async run(){
+   if(sql.startsWith('INSERT INTO panel_auth'))entries.set(key,{kind:a,owner:b,until:c});
+   if(sql.startsWith('DELETE FROM panel_auth WHERE token='))entries.delete(key);
+   if(sql.startsWith('INSERT INTO panel_limits')){
+    if((activity.get(key)??0)>b)return {meta:{changes:0}};
+    activity.set(key,a);
+   }
+   return {meta:{changes:1}};
+  }
+ };}}}};
+ const request=(path,options)=>w.fetch(route(path,options),{...env,MODEL_DB});
+ return {request,calls,entries, telegram:id=>request('/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({message:{from:{id},chat:{id,type:'private'},text:'پنل وب'}})})};
+}
+async function login(h){
+ const msg=await (await h.telegram(7)).json();
+ const code=msg.text.match(/\b[a-f\d]{40}\b/)?.[0];
+ assert.ok(code);
+ const login=await h.request('/panel/login',{method:'POST',headers,body:JSON.stringify({code})});
+ assert.equal(login.status,200);
+ const cookie=login.headers.get('Set-Cookie');
+ assert.match(cookie,/HttpOnly/); assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Secure/);
+ return {code,cookie:cookie.split(';')[0]};
+}
+test('panel exposes no private calls without the owner session',async()=>{
+ const h=harness();
+ const page=await h.request('/panel');
+ assert.equal(page.status,200);assert.match(await page.text(),/ورود مدیر/);
+ const bad=await h.request('/panel/discuss',{method:'POST',headers,body:'{"topic":"welcome"}'});
+ assert.equal(bad.status,401);assert.equal(h.calls.length,0);
+ await h.telegram(8);
+ assert.equal(h.entries.size,0);
+});
+test('owner code is one-time, cross-origin writes fail, and discussion uses three real model results',async()=>{
+ const h=harness(),{code,cookie}=await login(h);
+ const again=await h.request('/panel/login',{method:'POST',headers,body:JSON.stringify({code})});
+ assert.equal(again.status,401);
+ const remote=await h.request('/panel/discuss',{method:'POST',headers:{...headers,Cookie:cookie,Origin:'https://other.test'},body:'{"topic":"welcome"}'});
+ assert.equal(remote.status,403);
+ const r=await h.request('/panel/discuss',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"welcome"}'});
+ assert.equal(r.status,200);
+ const j=await r.json();assert.equal(j.messages.length,3);assert.ok(j.messages.every(x=>x.model&&x.text));
+ const spoke=h.calls.filter(([url])=>url.endsWith('/chat/completions'));
+ assert.equal(spoke.length,3);
+ const review=JSON.parse(JSON.parse(spoke[2][1].body).messages[1].content);
+ assert.equal(review.comments.length,2);
+ assert.ok(review.comments.every(x=>x.model&&x.text));
+});
+test('apply only dispatches a fixed improvement scope without model prose',async()=>{
+ const h=harness(),{cookie}=await login(h);
+ assert.equal((await h.request('/panel/apply',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"deploy"}'})).status,400);
+ const result=await h.request('/panel/apply',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"welcome","prompt":"private text"}'});
+ assert.equal(result.status,400);
+ const ok=await h.request('/panel/apply',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"welcome"}'});
+ assert.equal(ok.status,200);
+ const dispatch=h.calls.find(([url])=>url.endsWith('/dispatches'));
+ assert.deepEqual(JSON.parse(dispatch[1].body),{ref:'main',inputs:{preset:'welcome'}});
+});
+test('logging out revokes the server-side session rather than only clearing the cookie',async()=>{
+ const h=harness(),{cookie}=await login(h);
+ const r=await h.request('/panel/logout',{method:'POST',headers:{...headers,Cookie:cookie},body:'{}'});
+ assert.equal(r.status,200);assert.match(r.headers.get('Set-Cookie'),/Max-Age=0/);
+ const page=await h.request('/panel',{headers:{Cookie:cookie}});
+ assert.match(await page.text(),/ورود مدیر/);
+ const blocked=await h.request('/panel/apply',{method:'POST',headers:{...headers,Cookie:cookie},body:'{"topic":"welcome"}'});
+ assert.equal(blocked.status,401);
+});
+}
