@@ -2,17 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeWorker} from '../worker.mjs';
 const env={OWNER_ID:'1234567890',WEBHOOK_SECRET:'s'.repeat(43),FREEMODEL_API_KEY:'fm_fake',STAGING_ENABLED:'true',STAGING_GITHUB_REPO:'owner/bllueai-staging',STAGING_GITHUB_TOKEN:'stage-fake'};
-async function run(text,{id=1234567890,secret=env.WEBHOOK_SECRET,settings=env,privateRepo=true,workflow='active'}={}){
+async function run(text,{id=1234567890,secret=env.WEBHOOK_SECRET,settings=env,privateRepo=true,workflow='active',previous,modelReply='سلام، در خدمتم.'}={}){
  const peer=[];
  const w=makeWorker(async(url,init)=>{
   peer.push({url,init});
   if(url.endsWith('/models'))return Response.json({data:[{id:'gpt-6.2-astra',type:'chat',pricing:{input_per_1k:.02,output_per_1k:.04}}]});
-  if(url.endsWith('/chat/completions'))return Response.json({choices:[{message:{content:'سلام، در خدمتم.'}}]});
+  if(url.endsWith('/chat/completions'))return Response.json({choices:[{message:{content:modelReply}}]});
   if(url.endsWith('/dispatches'))return new Response(null,{status:204});
   if(url.endsWith('/actions/workflows/propose.yml'))return workflow==='missing'?Response.json({}, {status:404}):Response.json({path:'.github/workflows/propose.yml',state:workflow});
   return Response.json({private:privateRepo,default_branch:'main',full_name:(settings.STAGING_GITHUB_REPO??'').replace(/^https:\/\/github\.com\//,'').replace(/\.git$/,'')});
  });
- const req=new Request('https://example.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({message:{from:{id},chat:{type:'private',id},text}})});
+ const req=new Request('https://example.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({message:{from:{id},chat:{type:'private',id},text,reply_to_message:previous}})});
  const res=await w.fetch(req,settings);
  const body=res.headers.get('content-type')?.includes('application/json')?await res.json():await res.text();
  return {body,peer,status:res.status};
@@ -69,7 +69,7 @@ test('exact Persian upgrade request with “all models” is never a catalog req
 });
 test('start offers a menu; requesting its upgrade button does not dispatch an empty task',async()=>{
  const r=await run('/start');assert.ok(r.body.reply_markup.keyboard.flat().some(x=>x.text==='درخواست ارتقا'));
- const b=await run('درخواست ارتقا');assert.equal(b.peer.length,0);assert.match(b.body.text,/چه چیزی/);
+ const b=await run('درخواست ارتقا');assert.equal(b.peer.length,0);assert.match(b.body.text,/بازطراحی Bllue AI/);
 });
 test('coding requests prefer the coding profile when Sonnet is available',async()=>{
  const calls=[];
@@ -80,7 +80,7 @@ test('coding requests prefer the coding profile when Sonnet is available',async(
   return Response.json({choices:[{message:{content:'جواب'}}]});
  });
  const id=1234567890;
- const req=(text)=>new Request('https://example.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({message:{from:{id},chat:{type:'private',id},text}})});
+ const req=(text,previous)=>new Request('https://example.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':env.WEBHOOK_SECRET},body:JSON.stringify({message:{from:{id},chat:{type:'private',id},text,reply_to_message:previous}})});
  await w.fetch(req('چطور کدنویسی را یاد بگیرم؟'),env);
  await w.fetch(req('سلام، خودت را معرفی کن'),env);
  assert.deepEqual(calls,['claude-sonnet-5-5','gpt-6.2-astra']);
@@ -106,4 +106,23 @@ test('approved public repo only gets preset enums, never Telegram text',async()=
  const b=await run('/improve متن خوش آمد را طبق اطلاعات شخصی من عوض کن',{settings,privateRepo:false});
  assert.equal(b.peer.length,2);assert.match(b.body.text,/متن آزادی/);
  const wrong=await run('/improve welcome',{privateRepo:false});assert.equal(wrong.peer.length,1);
+});
+test('redesign phrases use owner menu instead of falling through to a model',async()=>{
+ for(const words of ['خودتو ریدیزاین کن','کامل ریدیزاین','/redesign','درخواست ارتقا']){
+   const r=await run(words);assert.match(r.body.text,/بازطراحی Bllue AI/);assert.equal(r.body.reply_markup.force_reply,true);assert.equal(r.peer.length,0);
+ }
+});
+test('“all” triggers the combined public preset only as reply to the recent bot menu',async()=>{
+ const settings={...env,STAGING_GITHUB_REPO:'hazhanhasani/blueai'};
+ const menu=await run('/redesign',{settings,privateRepo:false});
+ const recent={text:menu.body.text,chat:{id:1234567890},from:{is_bot:true,username:'bllueaibot'},date:Math.floor(Date.now()/1000)};
+ const r=await run('همه',{settings,privateRepo:false,previous:recent});
+ assert.deepEqual(JSON.parse(r.peer[2].init.body),{ref:'main',inputs:{preset:'redesign'}});
+ for(const previous of [undefined,{...recent,date:recent.date-1000},{...recent,from:{is_bot:false}},{...recent,text:'دیگر'}]){
+   const b=await run('همه',{settings,privateRepo:false,previous});assert.equal(b.peer.length,0);assert.match(b.body.text,/improve redesign/);
+ }
+});
+test('chat output removes raw bold markers but keeps fenced code',async()=>{
+ const a=await run('سلام',{modelReply:'**سلام**\n```js\nconst s = "**keep**";\n```'});
+ assert.match(a.body.text,/(?:^|\n)سلام\n/);assert.match(a.body.text,/\*\*keep\*\*/);
 });
