@@ -7,7 +7,7 @@ const plain=(s,min,max)=>typeof s==='string'&&s.trim().length>=min&&s.length<=ma
   && !/(?:https?:\/\/|\bbearer\s|\bfm_[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{12,}|\b\d{6,}:[A-Za-z0-9_-]{16,})/i.test(s);
 export function validateBehavior(config) {
   if(!object(config)||Object.keys(config).length!==5||Object.keys(config).some(k=>!FIELDS.has(k))||
-    !plain(config.welcome,3,420)||!plain(config.help,3,600)||!STYLES.has(config.style)||
+    !plain(config.welcome,3,420)||!plain(config.help,3,600)||[config.welcome,config.help].some(s=>/(?:^|[\s(])\/(?!start\b)[a-z][a-z0-9_]+/i.test(s))||!STYLES.has(config.style)||
     !LANGUAGES.has(config.language)||!Number.isInteger(config.maxVisibleChars)||config.maxVisibleChars<400||config.maxVisibleChars>3900)throw new Error('behavior_out_of_scope');
   return config;
 }
