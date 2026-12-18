@@ -1,0 +1,73 @@
+name: Periodic Blue AI review
+on:
+  schedule:
+    - cron: '17 0,6,12 * * *'
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+    inputs:
+      review:
+        description: Run a bounded model review instead of tests only
+        type: boolean
+        default: false
+concurrency:
+  group: blueai-public-improvement
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hazhanhasani/blueai'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run trusted baseline tests
+        run: node --test test/stage.test.mjs test/worker.test.mjs test/ensemble.test.mjs
+      - name: Generate and test a public-safe change
+        if: github.event.schedule == '17 18 * * *' || inputs.review == true
+        env:
+          FREEMODEL_API_KEY: ${{ secrets.FREEMODEL_API_KEY }}
+          AUTO_REVIEW: "true"
+          PUBLIC_ALLOWED_FIELDS: welcome,help,style,language,maxVisibleChars
+          IMPROVEMENT_TASK: >-
+            Review the current public bot behavior for a concrete improvement in
+            Persian onboarding, discoverability, or clarity. Prefer no change: if
+            the existing behavior already explains the menu clearly, return
+            {"summary":"No change warranted","changes":{}}. Otherwise suggest
+            one change, with at most two fields. Do not ask for a deployment,
+            claims of new functionality, slash commands other than start,
+            personal data, or any permission changes.
+        run: |
+          set -euo pipefail
+          test -n "${FREEMODEL_API_KEY:-}" || { echo "Missing FreeModel Actions secret; audit only." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          now="$(date -u +%s)"
+          while IFS=' ' read -r epoch ref; do
+            if [[ "$epoch" =~ ^[0-9]+$ ]] && (( now - epoch < 129600 )); then
+              echo "A candidate branch less than 36 hours old is already available for review." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done < <(git for-each-ref --format='%(committerdate:unix) %(refname)' 'refs/remotes/origin/agent/improve-*')
+          git switch -c "agent/improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          node tools/propose.mjs
+      - name: Push only the reviewed change candidate
+        if: github.event.schedule == '17 18 * * *' || inputs.review == true
+        run: |
+          set -euo pipefail
+          ref="agent/improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test "$(git branch --show-current)" = "$ref" || exit 0
+          git diff --quiet && exit 0
+          test "$(git diff --name-only)" = src/bot-behavior.mjs
+          test "$(git status --porcelain | wc -l)" -eq 1
+          git diff --check
+          git config user.name "blueai-staging[bot]"
+          git config user.email "blueai-staging@users.noreply.github.com"
+          git add -- src/bot-behavior.mjs
+          git commit -m "Propose tested scheduled bot improvement"
+          git push origin "HEAD:refs/heads/$ref"
+          printf '\n[Review the tested change](https://github.com/%s/compare/main...%s)\n' "$GITHUB_REPOSITORY" "$ref" >> "$GITHUB_STEP_SUMMARY"
