@@ -6,7 +6,8 @@ const secretFormat = /^[A-Za-z0-9_-]{32,256}$/;
 const PUBLIC_PROJECT = 'hazhanhasani/blueai';
 const PUBLIC_PRESETS = new Set(['welcome','help','style','redesign']);
 const READABLE_FILES = new Set(['src/bot-behavior.mjs','worker.mjs','src/models.mjs']);
-const REDESIGN_PROMPT = 'بازطراحی Bllue AI\n\nمی‌تونم متن خوش‌آمد، راهنما و لحن جواب‌ها رو بازطراحی کنم. برای هر سه، به همین پیام «همه» جواب بده یا /improve redesign رو بفرست. تغییرها اول روی شاخهٔ جدا تست می‌شن. تم و فونت خود تلگرام و انتشار نسخهٔ اصلی از اینجا تغییر نمی‌کنن.';
+const REDESIGN_PROMPT = 'بازطراحی Bllue AI\n\n• متن خوش‌آمد\n• راهنما\n• لحن پاسخ‌ها\n\n«شروع کن» را در پاسخ به همین پیام بفرست یا دکمهٔ «بازطراحی کامل» را بزن. تغییرها اول روی شاخهٔ جدا تست می‌شوند.';
+const PREVIOUS_REDESIGN_PROMPT = 'بازطراحی Bllue AI\n\nمی‌تونم متن خوش‌آمد، راهنما و لحن جواب‌ها رو بازطراحی کنم. برای هر سه، به همین پیام «همه» جواب بده یا /improve redesign رو بفرست. تغییرها اول روی شاخهٔ جدا تست می‌شن. تم و فونت خود تلگرام و انتشار نسخهٔ اصلی از اینجا تغییر نمی‌کنن.';
 
 function equalSecret(input, expected) {
   if (input.length !== expected.length) return false;
@@ -97,39 +98,43 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     const chat = message.chat.id;
     const prompt = typeof message.text === 'string' ? message.text.trim() : '';
     const fa=prompt.normalize('NFKC').replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\u064b-\u065fـ]/g,'').replace(/[\u200c\u200d]/g,' ').replace(/\s+/g,' ').toLowerCase();
-    const keyboard={keyboard:[[{text:'فهرست مدل‌ها'},{text:'درخواست ارتقا'}],[{text:'تأیید مدیر'},{text:'وضعیت ربات'}]],resize_keyboard:true,is_persistent:true};
-    if (/^\/start(?:@\w+)?(?:\s|$)/i.test(prompt)) return reply(chat,'Bllue AI | دستیار خصوصی\n\n'+behavior.welcome+'\nاز منوی پایین می‌تونی وضعیت ربات رو ببینی یا درخواست ارتقا بدی.',keyboard);
-    if (/^\/help(?:@\w+)?(?:\s|$)/i.test(prompt)) return reply(chat,behavior.help,keyboard);
+    const keyboard={keyboard:[[{text:'فهرست مدل‌ها'},{text:'درخواست ارتقا'}],[{text:'تأیید مدیر'},{text:'وضعیت ربات'}],[{text:'کد ربات'},{text:'راهنما'}]],resize_keyboard:true,is_persistent:true};
+    const upgradeKeys={keyboard:[[{text:'بازطراحی کامل'}],[{text:'بهبود خوش‌آمد'},{text:'بهبود راهنما'},{text:'بهبود لحن'}],[{text:'وضعیت ارتقا'},{text:'منوی اصلی'}]],resize_keyboard:true,is_persistent:true};
+    if (/^\/start(?:@\w+)?(?:\s|$)/i.test(prompt)||fa==='منوی اصلی') return reply(chat,'Bllue AI\nدستیار خصوصی\n\n'+behavior.welcome+'\n\nاز منوی پایین می‌تونی مدل‌ها، وضعیت ربات یا گزینه‌های ارتقا رو ببینی.',keyboard);
+    if (/^\/(?:setup|pair)(?:\s|$)/i.test(prompt)) return ok();
+    if (prompt.startsWith('/')) return reply(chat,'تنها فرمان اسلش‌دار ربات /start است. برای بقیه از منوی پایین استفاده کن یا درخواستت رو عادی بنویس.',keyboard);
+    if(fa==='راهنما'||fa==='منو')return reply(chat,behavior.help,keyboard);
     const previous=message.reply_to_message;
     const seconds=typeof previous?.date==='number'?Math.floor(Date.now()/1000)-previous.date:Infinity;
-    const repliesToBotMenu=previous?.from?.is_bot===true&&previous.from.username?.toLowerCase()==='bllueaibot'&&previous.chat?.id===chat&&seconds>=0&&seconds<=900&&previous.text===REDESIGN_PROMPT;
+    const repliesToBotMenu=previous?.from?.is_bot===true&&previous.from.username?.toLowerCase()==='bllueaibot'&&previous.chat?.id===chat&&seconds>=0&&seconds<=900&&[REDESIGN_PROMPT,PREVIOUS_REDESIGN_PROMPT].includes(previous.text);
     const allChoice=/^(?:همه(?:\s*ی\s+موارد)?|همگی|all)$/i.test(fa);
-    const redesignFollowup=repliesToBotMenu&&allChoice;
-    const isRedesignRequest=fa==='درخواست ارتقا'||/^\/redesign(?:@\w+)?$/i.test(prompt)||
+    const redesignFollowup=repliesToBotMenu&&(allChoice||/^(?:شروع کن|شروع کن لطفا|بزن بریم|انجام بده|اوکی|باشه)$/i.test(fa));
+    const menuPreset={'بازطراحی کامل':'redesign','بهبود خوش آمد':'welcome','بهبود راهنما':'help','بهبود لحن':'style'}[fa];
+    const isRedesignRequest=/^شروع به (?:آپدیت|اپدیت|ارتقای?) خودت کن$/.test(fa)||
       /^(?:کامل\s*)?(?:ری\s*دیزاین|بازطراحی)(?:\s*(?:کامل|کن))?$/.test(fa)||
       /(?:خود(?:ت|شو|تو)|ربات).{0,26}(?:ری\s*دیزاین|بازطراحی)/.test(fa);
-    if(fa==='درخواست ارتقا')return reply(chat,REDESIGN_PROMPT,{force_reply:true,input_field_placeholder:'برای هر سه بنویس: همه'});
-    const sourceCommand=prompt.match(/^\/(?:source|code)(?:@\w+)?(?:\s+([^\s]+))?$/i);
+    if(fa==='درخواست ارتقا')return reply(chat,REDESIGN_PROMPT,upgradeKeys);
+    const sourceAlias={'کد ربات':'src/bot-behavior.mjs','کد رفتار':'src/bot-behavior.mjs','کد ورکر':'worker.mjs','کد worker':'worker.mjs','کد مدل ها':'src/models.mjs'}[fa];
     const selfSource=/^(?:کد(?:های)?\s+(?:خودت|خودشو|خودش|ربات)|منبع\s+کد\s+ربات)(?:\s+(?:رو\s+)?(?:بخون|نشون بده|نشان بده|ببین))?$/.test(fa);
-    if(sourceCommand||selfSource){
-      const file=sourceCommand?.[1]??'src/bot-behavior.mjs';
+    if(sourceAlias||selfSource){
+      const file=sourceAlias??'src/bot-behavior.mjs';
       if(!READABLE_FILES.has(file))return reply(chat,'فقط این فایل‌های عمومی خود ربات خواندنی‌اند: src/bot-behavior.mjs، worker.mjs و src/models.mjs.');
       const url='https://github.com/'+PUBLIC_PROJECT+'/blob/main/'+file;
       try {
         const headers={Accept:'application/vnd.github.raw+json','User-Agent':'BlueAI-Worker','X-GitHub-Api-Version':'2022-11-28'};
-        if(env.STAGING_GITHUB_TOKEN)headers.Authorization='Bearer '+env.STAGING_GITHUB_TOKEN.trim().replace(/^Bearer\\s+/i,'');
+        if(env.STAGING_GITHUB_TOKEN)headers.Authorization='Bearer '+env.STAGING_GITHUB_TOKEN.trim().replace(/^Bearer\s+/i,'');
         const r=await http('https://api.github.com/repos/'+PUBLIC_PROJECT+'/contents/'+file+'?ref=main',{method:'GET',redirect:'manual',headers,signal:AbortSignal.timeout(6500)});
-        if(!r.ok)return reply(chat,'GitHub فعلاً کد را برنگرداند (HTTP '+r.status+').\\n'+url);
+        if(!r.ok)return reply(chat,'GitHub فعلاً کد را برنگرداند (HTTP '+r.status+').\n'+url);
         const source=await readSource(r.body);
-        return reply(chat,'کد عمومی از شاخهٔ main: '+file+'\\n'+source+'\\n\\n'+url);
-      }catch{return reply(chat,'بخشی از کد عمومی قابل خواندن نبود. لینک فایل:\\n'+url);}
+        return reply(chat,'کد عمومی از شاخهٔ main: '+file+'\n'+source+'\n\n'+url);
+      }catch{return reply(chat,'بخشی از کد عمومی قابل خواندن نبود. لینک فایل:\n'+url);}
     }
-    if(allChoice&&!redesignFollowup)return reply(chat,'اگر منظورت هر سه بخش بازطراحی رباته، /improve redesign رو بفرست تا طرح آزمایشی ساخته بشه. تا وقتی دستور روشن نباشه، هیچ کاری شروع نمی‌شه.',keyboard);
+    if(allChoice&&!redesignFollowup)return reply(chat,'برای هر سه بخش، دکمهٔ «بازطراحی کامل» رو بزن. تا اون موقع کاری ثبت نمی‌شه.',upgradeKeys);
     if (/^\/(setup|pair)(?:\s|$)/i.test(prompt)) return ok();
-    const isAdmin=fa==='تایید مدیر'||fa==='تأیید مدیر'||/^\/(?:whoami|admin)(?:@\w+)?$/i.test(prompt)||
+    const isAdmin=fa==='تایید مدیر'||fa==='تأیید مدیر'||
       /(?:من.{0,18}(?:مدیر|ادمین).{0,28}(?:هستم|ام)|(?:مدیر|ادمین).{0,25}(?:بودن|هستم|منم).{0,18}(?:تایید|تأیید))/.test(fa);
     if(isAdmin)return reply(chat,'تأیید شد: این پیام از حساب تلگرامی ثبت‌شده به‌عنوان مدیر Bllue AI آمده است. شناسه را خود ربات بررسی کرد؛ مدل در این تأیید نقشی ندارد.');
-    if(fa==='وضعیت ربات'||/^\/(?:cloudflare|status)(?:@\w+)?$/i.test(prompt)){
+    if(fa==='وضعیت ربات'||fa==='وضعیت ورکر'){
       const info=env.CF_VERSION_METADATA;
       const id=typeof info?.id==='string'&&/^[a-f0-9-]{20,50}$/i.test(info.id)?info.id:'نامشخص';
       return reply(chat,'Cloudflare Worker: bllueaibot\nنسخهٔ در حال اجرا: '+id+'\nدسترسی: فقط خواندن اطلاعات نسخهٔ همین Worker. مدیریت حساب، مشاهدهٔ کلیدها و انتشار خودکار فعال نیستند.');
@@ -140,7 +145,6 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     const actionWord=/(?:می\s*خوا|میخوام|کن(?:ی|ید|م)?(?:\s|$)|بده|بگیره|بساز|بگیر|بزن|اضافه)/.test(fa);
     const naturalImprove=!advisoryQuery&&changeVerb&&botTarget&&actionWord;
     const isModels=!naturalImprove&&(
-      /^\/(?:models|model)(?:@\w+)?$/i.test(prompt)||
       /^(?:فهرست|لیست)(?:\s+همه(?:\s*ی)?|\s+تمامی)?\s+مدل(?:\s*ها)?(?:\s|$)/.test(fa)||
       /^(?:چه|کدوم|کدام)\s+مدل|^مدل\s*های\s+(?:قابل انتخاب|در دسترس|قابل ارائه)|^چه\s+مدل\s+هایی\s+داری/.test(fa)||
       /^(?:(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:the\s+)?(?:available\s+)?models|(?:which|what)\b.{0,30}\bmodels\b|models\b.{0,20}\bavailable\b)/i.test(fa));
@@ -155,27 +159,27 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       } catch {return reply(chat,'فهرست مدل‌ها از FreeModel دریافت نشد. این پاسخ از مدل زبانی نیامده است.');}
     }
 
-    if(/^\/(?:upgrade_status|improve\s+status)$/i.test(prompt)){
+    if(fa==='وضعیت ارتقا'){
       try {
         const state=await stagingReadiness(env);
-        return reply(chat,state.ok?(state.public?'مخزن عمومی blueai و workflow فعال‌اند. برای هر سه بخش /improve redesign را بفرست، یا welcome، help یا style را جدا انتخاب کن؛ متن آزاد به مخزن عمومی نمی‌رود.':'مخزن خصوصی و workflow فعال پیدا شدند. می‌توانی /improve و بعد متن تغییر را بفرستی. هنوز هیچ کاری اجرا نشده است.'):state.message+' این بررسی هیچ کاری اجرا نکرد.');
+        return reply(chat,state.ok?(state.public?'مخزن عمومی و روند تست آماده‌اند. از منوی ارتقا یکی از بخش‌ها یا «بازطراحی کامل» را انتخاب کن.':'مخزن و روند تست آماده‌اند. تغییر موردنظرت را عادی بنویس؛ هنوز هیچ کاری اجرا نشده است.'):state.message+' این بررسی هیچ کاری اجرا نکرد.');
       } catch {return reply(chat,'نتوانستم وضعیت GitHub را بررسی کنم. هیچ کاری اجرا نشده است.');}
     }
-        const literalImprove=prompt.match(/^\/improve(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+
     const selfChange=naturalImprove||isRedesignRequest;
-    const selection=redesignFollowup||isRedesignRequest?'redesign':null;
-    const improve=selection?['/improve '+selection,selection]:(literalImprove??(selfChange?[prompt,prompt]:null));
+    const selection=menuPreset??(redesignFollowup||isRedesignRequest?'redesign':null);
+    const improve=selection?[selection,selection]:(selfChange?[prompt,prompt]:null);
     const unsupported=/(?:کلید|توکن|دسترسی کامل|حذف حساب|اجرای کد دلخواه|بدون تأیید|بدون تایید|پرداخت|اطلاعات شخصی|بک\s*دور|رمز عبور|production|deploy|api key)/i.test(fa);
     if(unsupported&&(improve||(botTarget&&actionWord)))return reply(chat,'این دستور بیرون از محدودهٔ ارتقای خودکار است. هیچ تغییری در دسترسی‌ها، کلیدها یا نسخهٔ اصلی اعمال نشد.');
     if(improve){
       let task;
-      try {task=safeTask(improve[1]);}catch{return reply(chat,'در یک پیام کوتاه و بدون کلید یا نشانی، تغییر موردنظرت را بنویس. مثال: /improve متن سلام ربات کوتاه‌تر شود');}
+      try {task=safeTask(improve[1]);}catch{return reply(chat,'تغییر رو کوتاه و بدون کلید یا نشانی بنویس. مثال: «متن خوش‌آمد ربات رو کوتاه‌تر کن».');}
       try{
         const state=await stagingReadiness(env);
         if(!state.ok)return reply(chat,state.message+' هیچ درخواستی ارسال نشد.');
-        const preset=PUBLIC_PRESETS.has(task.toLowerCase())?task.toLowerCase():(selfChange||literalImprove)?
+        const preset=PUBLIC_PRESETS.has(task.toLowerCase())?task.toLowerCase():selfChange?
           (/(?:ری\s*دیزاین|بازطراحی|همه|کامل)/.test(fa)?'redesign':/خوش\s*[اآ]مد|welcome/i.test(fa)?'welcome':/راهنما|help/i.test(fa)?'help':/لحن|سبک|style|tone/i.test(fa)?'style':null):null;
-        if(state.public&&!PUBLIC_PRESETS.has(preset))return reply(chat,'مخزن عمومی است و هیچ متن آزادی به GitHub نمی‌فرستم. یکی را بفرست: /improve welcome برای خوش‌آمد، /improve help برای راهنما یا /improve style برای لحن. برای هر سه: /improve redesign. هنوز درخواستی ثبت نشده است.');
+        if(state.public&&!PUBLIC_PRESETS.has(preset))return reply(chat,'متن آزاد چت به مخزن عمومی فرستاده نمی‌شه. از دکمه‌های ارتقا یک بخش یا «بازطراحی کامل» رو انتخاب کن. هنوز کاری ثبت نشده.',upgradeKeys);
         const r=await http(state.workflowURL+'/dispatches',{
           method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
           headers:{...state.headers,'Content-Type':'application/json'},
@@ -191,9 +195,9 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       const tone={concise:'Be concise.',balanced:'Give a balanced answer.',detailed:'Give a detailed answer.'}[behavior.style];
       const language={fa:'Reply in Persian by default.',en:'Reply in English by default.',auto:'Use the user’s language by default.'}[behavior.language];
       const codingTask=/(?:کد(?:نویسی)?|برنامه نویسی|باگ|دیباگ|طراحی سیستم|javascript|typescript|python|code|debug|refactor)/i.test(fa);
-      const result=await answerFromCatalog({key:env.FREEMODEL_API_KEY,http,task:codingTask?'coding':'chat',messages:[{role:'system',content:language+' '+tone+' Honor an explicit language request. Use plain text, not Markdown styling. You answer inside Bllue AI. Do not promise to redesign the Telegram app or modify production; point to /redesign for the supported approval flow. Do not infer your identity or account permissions from training; the bot verifies owners and reports model names. For a model list point to /models, for owner status point to /admin.'},{role:'user',content:prompt}]});
+      const result=await answerFromCatalog({key:env.FREEMODEL_API_KEY,http,task:codingTask?'coding':'chat',messages:[{role:'system',content:language+' '+tone+' Honor an explicit language request. Use plain text, not Markdown styling. You answer inside Bllue AI. Do not promise to redesign Telegram or modify production; name the «درخواست ارتقا» button, not slash commands other than /start. Do not infer your identity or account permissions from training; the bot verifies owners and reports model names. For model lists name «فهرست مدل‌ها»; for owner status name «تأیید مدیر».'},{role:'user',content:prompt}]});
       const visible=[...result.text.split(/(```[\s\S]*?```)/g).map((part,i)=>i%2?part:part.replace(/\*\*([^*\n]+)\*\*/g,'$1')).join('')];
-      answer=(result.model==='gpt-6.2-astra'?'':'مدل پاسخ‌گو: '+result.model+'\n\n')+visible.slice(0,behavior.maxVisibleChars).join('')+(visible.length>behavior.maxVisibleChars?'\n[پاسخ کوتاه شد.]':'');
+      answer=(result.model==='gpt-6.2-astra'?'':'مدل پاسخ‌گو\n\u200e'+result.model+'\u200e\n\n')+visible.slice(0,behavior.maxVisibleChars).join('')+(visible.length>behavior.maxVisibleChars?'\n[پاسخ کوتاه شد.]':'');
     } catch(e) {
       answer=e?.message==='model_http_402'||e?.message==='model_http_429'?'سهمیه یا محدودیت درخواست FreeModel به سقف رسیده است.':/^(catalog|model)_http_(401|403)$/.test(e?.message??'')?'FreeModel دسترسی کلید به کاتالوگ یا مدل را تأیید نکرد.':'مدل مناسب در فهرست FreeModel در دسترس نیست یا پاسخ معتبر نداد.';
     }
