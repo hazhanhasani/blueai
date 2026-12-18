@@ -5,6 +5,7 @@ const ok = () => new Response('OK',{headers:{'Cache-Control':'no-store'}});
 const secretFormat = /^[A-Za-z0-9_-]{32,256}$/;
 const PUBLIC_PROJECT = 'hazhanhasani/blueai';
 const PUBLIC_PRESETS = new Set(['welcome','help','style','redesign']);
+const READABLE_FILES = new Set(['src/bot-behavior.mjs','worker.mjs','src/models.mjs']);
 const REDESIGN_PROMPT = 'بازطراحی Bllue AI\n\nمی‌تونم متن خوش‌آمد، راهنما و لحن جواب‌ها رو بازطراحی کنم. برای هر سه، به همین پیام «همه» جواب بده یا /improve redesign رو بفرست. تغییرها اول روی شاخهٔ جدا تست می‌شن. تم و فونت خود تلگرام و انتشار نسخهٔ اصلی از اینجا تغییر نمی‌کنن.';
 
 function equalSecret(input, expected) {
@@ -82,6 +83,16 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       return {ok:false,message:'workflow مورد انتظار در مخزن فعال نیست.'};
     return {ok:true,repo,headers,workflowURL,public:approvedPublic};
   }
+  async function readSource(body){
+    if(!body)throw new Error('missing_body');
+    const r=body.getReader();const decoder=new TextDecoder();let n=0,txt='';
+    try{
+      for(;;){const x=await r.read();if(x.done)break;n+=x.value.byteLength;if(n>32768)throw new Error('source_too_large');txt+=decoder.decode(x.value,{stream:true});}
+      txt+=decoder.decode();
+    }catch(e){await r.cancel().catch(()=>{});throw e;}finally{r.releaseLock();}
+    if(/(?:github_pat_|gh[pousr]_|fm_)[A-Za-z0-9_-]{15,}|\b\d{6,}:[A-Za-z0-9_-]{20,}/i.test(txt))throw new Error('possible_secret');
+    return txt.length>2400?txt.slice(0,2400)+'\n[بقیه در لینک فایل]':txt;
+  }
   async function respond(env, message) {
     const chat = message.chat.id;
     const prompt = typeof message.text === 'string' ? message.text.trim() : '';
@@ -97,7 +108,22 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     const isRedesignRequest=fa==='درخواست ارتقا'||/^\/redesign(?:@\w+)?$/i.test(prompt)||
       /^(?:کامل\s*)?(?:ری\s*دیزاین|بازطراحی)(?:\s*(?:کامل|کن))?$/.test(fa)||
       /(?:خود(?:ت|شو|تو)|ربات).{0,26}(?:ری\s*دیزاین|بازطراحی)/.test(fa);
-    if(isRedesignRequest)return reply(chat,REDESIGN_PROMPT,{force_reply:true,input_field_placeholder:'برای هر سه بنویس: همه'});
+    if(fa==='درخواست ارتقا')return reply(chat,REDESIGN_PROMPT,{force_reply:true,input_field_placeholder:'برای هر سه بنویس: همه'});
+    const sourceCommand=prompt.match(/^\/(?:source|code)(?:@\w+)?(?:\s+([^\s]+))?$/i);
+    const selfSource=/^(?:کد(?:های)?\s+(?:خودت|خودشو|خودش|ربات)|منبع\s+کد\s+ربات)(?:\s+(?:رو\s+)?(?:بخون|نشون بده|نشان بده|ببین))?$/.test(fa);
+    if(sourceCommand||selfSource){
+      const file=sourceCommand?.[1]??'src/bot-behavior.mjs';
+      if(!READABLE_FILES.has(file))return reply(chat,'فقط این فایل‌های عمومی خود ربات خواندنی‌اند: src/bot-behavior.mjs، worker.mjs و src/models.mjs.');
+      const url='https://github.com/'+PUBLIC_PROJECT+'/blob/main/'+file;
+      try {
+        const headers={Accept:'application/vnd.github.raw+json','User-Agent':'BlueAI-Worker','X-GitHub-Api-Version':'2022-11-28'};
+        if(env.STAGING_GITHUB_TOKEN)headers.Authorization='Bearer '+env.STAGING_GITHUB_TOKEN.trim().replace(/^Bearer\\s+/i,'');
+        const r=await http('https://api.github.com/repos/'+PUBLIC_PROJECT+'/contents/'+file+'?ref=main',{method:'GET',redirect:'manual',headers,signal:AbortSignal.timeout(6500)});
+        if(!r.ok)return reply(chat,'GitHub فعلاً کد را برنگرداند (HTTP '+r.status+').\\n'+url);
+        const source=await readSource(r.body);
+        return reply(chat,'کد عمومی از شاخهٔ main: '+file+'\\n'+source+'\\n\\n'+url);
+      }catch{return reply(chat,'بخشی از کد عمومی قابل خواندن نبود. لینک فایل:\\n'+url);}
+    }
     if(allChoice&&!redesignFollowup)return reply(chat,'اگر منظورت هر سه بخش بازطراحی رباته، /improve redesign رو بفرست تا طرح آزمایشی ساخته بشه. تا وقتی دستور روشن نباشه، هیچ کاری شروع نمی‌شه.',keyboard);
     if (/^\/(setup|pair)(?:\s|$)/i.test(prompt)) return ok();
     const isAdmin=fa==='تایید مدیر'||fa==='تأیید مدیر'||/^\/(?:whoami|admin)(?:@\w+)?$/i.test(prompt)||
@@ -109,7 +135,7 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       return reply(chat,'Cloudflare Worker: bllueaibot\nنسخهٔ در حال اجرا: '+id+'\nدسترسی: فقط خواندن اطلاعات نسخهٔ همین Worker. مدیریت حساب، مشاهدهٔ کلیدها و انتشار خودکار فعال نیستند.');
     }
     const advisoryQuery=/^(?:چطور|چگونه|چجوری|آیا میشود|آیا می شود|how (?:do|can|should)|can you explain)/i.test(fa);
-    const changeVerb=/(?:اپدیت|آپدیت|به روزرسانی|بروزرسانی|ارتقا|بازنویسی|تغییر|اصلاح|ادغام|بهتر|عوض|طراحی)/.test(fa);
+    const changeVerb=/(?:اپدیت|آپدیت|به روزرسانی|بروزرسانی|ارتقا|بازنویسی|تغییر|اصلاح|ادغام|بهتر|عوض|طراحی|کوتاه|طولانی|ساده|خلاصه|مختصر)/.test(fa);
     const botTarget=/(?:ربات|ورکر|worker|کد اصلی|خودت|خودش|bllue)/i.test(fa);
     const actionWord=/(?:می\s*خوا|میخوام|کن(?:ی|ید|م)?(?:\s|$)|بده|بگیره|بساز|بگیر|بزن|اضافه)/.test(fa);
     const naturalImprove=!advisoryQuery&&changeVerb&&botTarget&&actionWord;
@@ -135,21 +161,27 @@ export function makeWorker(http = (...args) => fetch(...args)) {
         return reply(chat,state.ok?(state.public?'مخزن عمومی blueai و workflow فعال‌اند. برای هر سه بخش /improve redesign را بفرست، یا welcome، help یا style را جدا انتخاب کن؛ متن آزاد به مخزن عمومی نمی‌رود.':'مخزن خصوصی و workflow فعال پیدا شدند. می‌توانی /improve و بعد متن تغییر را بفرستی. هنوز هیچ کاری اجرا نشده است.'):state.message+' این بررسی هیچ کاری اجرا نکرد.');
       } catch {return reply(chat,'نتوانستم وضعیت GitHub را بررسی کنم. هیچ کاری اجرا نشده است.');}
     }
-    const improve=redesignFollowup?['/improve redesign','redesign']:(prompt.match(/^\/improve(?:@\w+)?(?:\s+([\s\S]+))?$/i)??(naturalImprove?[prompt,prompt]:null));
+        const literalImprove=prompt.match(/^\/improve(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+    const selfChange=naturalImprove||isRedesignRequest;
+    const selection=redesignFollowup||isRedesignRequest?'redesign':null;
+    const improve=selection?['/improve '+selection,selection]:(literalImprove??(selfChange?[prompt,prompt]:null));
+    const unsupported=/(?:کلید|توکن|دسترسی کامل|حذف حساب|اجرای کد دلخواه|بدون تأیید|بدون تایید|پرداخت|اطلاعات شخصی|بک\s*دور|رمز عبور|production|deploy|api key)/i.test(fa);
+    if(unsupported&&(improve||(botTarget&&actionWord)))return reply(chat,'این دستور بیرون از محدودهٔ ارتقای خودکار است. هیچ تغییری در دسترسی‌ها، کلیدها یا نسخهٔ اصلی اعمال نشد.');
     if(improve){
       let task;
       try {task=safeTask(improve[1]);}catch{return reply(chat,'در یک پیام کوتاه و بدون کلید یا نشانی، تغییر موردنظرت را بنویس. مثال: /improve متن سلام ربات کوتاه‌تر شود');}
       try{
         const state=await stagingReadiness(env);
         if(!state.ok)return reply(chat,state.message+' هیچ درخواستی ارسال نشد.');
-        const preset=task.toLowerCase();
+        const preset=PUBLIC_PRESETS.has(task.toLowerCase())?task.toLowerCase():(selfChange||literalImprove)?
+          (/(?:ری\s*دیزاین|بازطراحی|همه|کامل)/.test(fa)?'redesign':/خوش\s*[اآ]مد|welcome/i.test(fa)?'welcome':/راهنما|help/i.test(fa)?'help':/لحن|سبک|style|tone/i.test(fa)?'style':null):null;
         if(state.public&&!PUBLIC_PRESETS.has(preset))return reply(chat,'مخزن عمومی است و هیچ متن آزادی به GitHub نمی‌فرستم. یکی را بفرست: /improve welcome برای خوش‌آمد، /improve help برای راهنما یا /improve style برای لحن. برای هر سه: /improve redesign. هنوز درخواستی ثبت نشده است.');
         const r=await http(state.workflowURL+'/dispatches',{
           method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
           headers:{...state.headers,'Content-Type':'application/json'},
           body:JSON.stringify({ref:'main',inputs:state.public?{preset}:{task}})
         });
-        return reply(chat,r.ok?'درخواست در صف تستِ شاخهٔ آزمایشی ثبت شد. نسخهٔ اصلی تغییری نکرده است.\nhttps://github.com/'+state.repo+'/actions/workflows/propose.yml':'GitHub درخواست را نپذیرفت. مجوز Actions: Read and write توکن همین مخزن را بررسی کن.');
+        return reply(chat,r.ok?'درخواست '+(state.public?'('+preset+') ':'')+'روی شاخهٔ آزمایشی ثبت شد. نسخهٔ اصلی تغییری نکرده است.\nhttps://github.com/'+state.repo+'/actions/workflows/propose.yml':'GitHub درخواست را نپذیرفت. مجوز Actions: Read and write توکن همین مخزن را بررسی کن.');
       }catch{return reply(chat,'ارتباط با مخزن آزمایشی برقرار نشد. هیچ تغییری منتشر نشده است.');}
     }
     if (!prompt || prompt.length > 4000) return reply(chat,'لطفاً یک پیام متنی حداکثر ۴۰۰۰ نویسه‌ای بفرست.');
