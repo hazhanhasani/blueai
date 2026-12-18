@@ -111,15 +111,15 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     try {
       if(text===PUBLIC_CONSENT_LABEL){
         const result=await acceptPublic(env,chat);
-        return reply(chat,result.ok?'پذیرش ثبت شد. یک پرسش متنی بفرست تا مدل‌ها با هم بررسی‌اش کنن.':'فعلاً چت عمومی آماده نیست.',PUBLIC_KEYS);
+        return reply(chat,result.ok?'سلام! هر سؤالی داری همین‌جا بپرس.':'فعلاً چت عمومی آماده نیست.',PUBLIC_KEYS);
       }
       if(text==='لغو پذیرش'){
         await revokePublic(env,chat);
-        return reply(chat,'پذیرش لغو شد. پرسش‌های بعدی به FreeModel فرستاده نمی‌شن.',PUBLIC_KEYS);
+        return reply(chat,'پذیرش لغو شد. تا دوباره تأیید نکنی، پرسش‌هات برای پاسخ‌گویی ارسال نمی‌شن.',PUBLIC_KEYS);
       }
       if(isReservedAction(text))return queueResponse(chat,'admin_only');
       const q=await enqueue(env,{actor:'public',id:chat,updateId,text});
-      return q.queued?reply(chat,'پرسش ثبت شد. مدل‌ها در چند گروه بررسی‌اش می‌کنن و یک پاسخ می‌فرستم.'):queueResponse(chat,q.reason);
+      return q.queued?ok():queueResponse(chat,q.reason);
     }catch{return queueResponse(chat,'unavailable');}
   }
   async function respond(env, message, updateId) {
@@ -183,8 +183,8 @@ export function makeWorker(http = (...args) => fetch(...args)) {
         const others=[...new Set(list.filter(x=>x.type!=='chat').map(x=>x.id))];
         const eligible=selectModels(list,'chat').length;
         const display=chatModels.map(x=>'• '+x).join('\n')||'مدل متنی در فهرست نیست.';
-        return reply(chat,'فهرست زندهٔ FreeModel برای کلید فعلی: '+chatModels.length+' مدل متنی\n'+display+'\n\n'+eligible+' مدل متنی با سقف قیمت ربات سازگارند.'+(others.length?'\nغیرمتنی (برای گفت‌وگو استفاده نمی‌شوند): '+others.join('، '):'')+'\nحضور در فهرست به معنی پاسخ‌گویی قطعی نیست.');
-      } catch {return reply(chat,'فهرست مدل‌ها از FreeModel دریافت نشد. این پاسخ از مدل زبانی نیامده است.');}
+        return reply(chat,'فهرست مدل‌های در دسترس: '+chatModels.length+' مدل متنی\n'+display+'\n\n'+eligible+' مدل متنی با سقف قیمت ربات سازگارند.'+(others.length?'\nغیرمتنی (برای گفت‌وگو استفاده نمی‌شوند): '+others.join('، '):'')+'\nحضور در فهرست به معنی پاسخ‌گویی قطعی نیست.');
+      } catch {return reply(chat,'فهرست مدل‌ها فعلاً در دسترس نیست. این پاسخ از مدل زبانی نیامده است.');}
     }
 
     if(fa==='وضعیت ارتقا'){
@@ -220,10 +220,10 @@ export function makeWorker(http = (...args) => fetch(...args)) {
     if(isReady(env,'admin')){
       try {
         const q=await enqueue(env,{actor:'admin',id:chat,updateId,text:prompt});
-        return q.queued?reply(chat,'پرسش ثبت شد. مدل‌های متنی در چند گروه موازی جواب می‌دن و نتیجه رو جمع‌بندی می‌کنم.'):queueResponse(chat,q.reason);
+        return q.queued?ok():queueResponse(chat,q.reason);
       }catch{return queueResponse(chat,'unavailable');}
     }
-    if (!env.FREEMODEL_API_KEY) return reply(chat,'کلید FreeModel هنوز روی Worker تنظیم نشده است.');
+    if (!env.FREEMODEL_API_KEY) return reply(chat,'اتصال مدل‌ها هنوز تنظیم نشده است.');
     let answer;
     try {
       const tone={concise:'Be concise.',balanced:'Give a balanced answer.',detailed:'Give a detailed answer.'}[behavior.style];
@@ -233,7 +233,7 @@ export function makeWorker(http = (...args) => fetch(...args)) {
       const visible=[...result.text.split(/(```[\s\S]*?```)/g).map((part,i)=>i%2?part:part.replace(/\*\*([^*\n]+)\*\*/g,'$1')).join('')];
       answer=(result.model==='gpt-6.2-astra'?'':'مدل پاسخ‌گو\n\u200e'+result.model+'\u200e\n\n')+visible.slice(0,behavior.maxVisibleChars).join('')+(visible.length>behavior.maxVisibleChars?'\n[پاسخ کوتاه شد.]':'');
     } catch(e) {
-      answer=e?.message==='model_http_402'||e?.message==='model_http_429'?'سهمیه یا محدودیت درخواست FreeModel به سقف رسیده است.':/^(catalog|model)_http_(401|403)$/.test(e?.message??'')?'FreeModel دسترسی کلید به کاتالوگ یا مدل را تأیید نکرد.':'مدل مناسب در فهرست FreeModel در دسترس نیست یا پاسخ معتبر نداد.';
+      answer=e?.message==='model_http_402'||e?.message==='model_http_429'?'سقف مصرف ربات پر شده. کمی بعد دوباره امتحان کن.':/^(catalog|model)_http_(401|403)$/.test(e?.message??'')?'فعلاً به مدل‌ها دسترسی ندارم.':'فعلاً جوابی نگرفتم. کمی بعد دوباره امتحان کن.';
     }
     return reply(chat,answer);
   }
